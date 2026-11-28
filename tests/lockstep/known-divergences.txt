@@ -14,7 +14,8 @@
 # g114), B6 (pmd/b6*, rand/g25, g118),
 # B15 (pmd/gdtlim_p58only, gdtlim_jmp, ldtlim, rand/g164, g301); B4 and B4a
 # (pmd/retf_fault, iret_fault); B5 (dir/intr1); B9 (pmd/intlim3); B7 in protected mode
-# (pmd/intlim2, intlim3); B4a-int (pmd/intlim); B7-DF (pm/pm8).
+# (pmd/intlim2, intlim3); B4a-int (pmd/intlim); B7-DF (pm/pm8); B11 (dir/into, rc_into_,
+# io_*, rc2_cx3, rc3_*, salc_50, sl_*, rand/r139, r141, g150, g193).
 # B3's over-15-byte programs are listed as D-len15: 86Box has no length limit.
 
 # B7: transfer to an EIP beyond the CS limit faults at the target (pushed IP = target).
@@ -53,25 +54,10 @@ D-errc16  pmd/gdtlim_p58         pipe
 D-errc16  pmd/gdtlim_pg          pipe
 D-errc16  pmd/gdtlim_ss          pipe
 
-# B11: INTO / SALC right after a REP string instruction test stale flags (pipelined)
-B11  dir/into       pipe
-B11  dir/rc_into_   pipe
-B11  dir/io_mov_al_0x80_repe_scasb_  pipe
-B11  dir/io_rep_scasb_   pipe
-B11  dir/io_repe_cmpsb_  pipe
-B11  dir/io_repe_cmpsw_  pipe
-B11  dir/io_repne_cmpsb_ pipe
-B11  dir/rc2_cx3    pipe
-B11  dir/rc3_lods   pipe
-B11  dir/rc3_stos   pipe
-B11  dir/rc3_stos0  pipe
-B11  dir/salc_50    pipe
-B11  dir/sl_clc_rep pipe
-B11  dir/sl_stc_nop_rep pipe
-B11  dir/sl_subflag_rep pipe
 
-# B14: data breakpoint hit by INT n's frame push: no #DB before the handler
-B14  pmd/dbint      step,pipe
+# D-dr6b12: DR6 bit 12 reads 0 on z486 (i486 PRM Table 10-1, p. 10-3: DR6 FFFF0FF0H after
+# power-up), 1 on 86Box.  pmd/dbint (B14, fixed) differs only there.
+D-dr6b12  pmd/dbint      step,pipe
 
 # D-len15: an instruction longer than 15 bytes: z486 raises #GP(0) at its first byte (i486 PRM,
 # interrupt 13; the fork test insn_length_limit), 86Box has no length limit and runs it.
@@ -98,14 +84,10 @@ D-shift0  rand/g9   step,pipe
 B8   rand/g20       step,pipe
 D-errc16  pm/pm2    pipe
 D-errc16  pm/pm24   pipe
-B11  rand/r139      pipe
-B11  rand/r141      pipe
-B11  rand/g150      pipe
-B11  rand/g193      pipe       # SALC
 B12  pm/pm7         step       # 286-TSS switch clears the GPR upper halves (pipelined end state hides it)
 B13  rand/g90       step       # REPNE SCASW #PF after a completed element: frame FLAGS
 B13  rand/g428      step       # REPNE CMPSB
-B14  pm/pm15        step,pipe
+B14  pm/pm15        step,pipe  # INT n cases match now; step: D-dr6b12; pipe: after the push/pop case z486 enters #DB again (2A5h), 86Box goes on (1BFh)
 D-shift0  rand/g11  step,pipe
 D-shift0  rand/g353 step,pipe
 D-shift0  rand/g356 step,pipe
