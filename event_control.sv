@@ -513,11 +513,15 @@ always_ff @(posedge clk) begin
 
         if (i_issue) begin
             uc_active <= 1'b1;
-            tf_active_r <= EFLAGS[8];
+            // i486 PRM (1992) 9.3.4 (p. 9-5): MOV/POP SS inhibits "debug
+            // exceptions, and single-step trap exceptions"; 11.3.1.2
+            // (p. 11-7): a data breakpoint traps "after executing the
+            // instruction which accesses the breakpointed memory location".
+            tf_active_r <= EFLAGS[8] &&
+                !(i_bus.boundary_action == BOUNDARY_ACTION_SOFT_INT) &&
+                !((i_bus.boundary_action == BOUNDARY_ACTION_INTO) && EFLAGS[11]);
             tf_trap_suppress_r <=
-                (i_bus.boundary_action == BOUNDARY_ACTION_LOAD_SS) ||
-                (i_bus.boundary_action == BOUNDARY_ACTION_SOFT_INT) ||
-                ((i_bus.boundary_action == BOUNDARY_ACTION_INTO) && EFLAGS[11]);
+                (i_bus.boundary_action == BOUNDARY_ACTION_LOAD_SS);
             instr_eip_written <= 1'b0;
             gate_in_progress <= 1'b0;
         end

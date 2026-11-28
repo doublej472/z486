@@ -742,7 +742,7 @@ wire       pb_issue_b23 = pb_valid && (i_rni_delay || ~uc_active) &&
 // D2 -> EX readiness.
 // Debug traps at an instruction boundary: the TF single-step trap and the
 // 486 data-breakpoint trap share the boundary; only TF sets DR6.BS.  MOV SS
-// and software-interrupt suppression applies to both.
+// suppression applies to both, software-interrupt suppression to TF only.
 wire       db_data_trap;           // an enabled data breakpoint matched this instruction
 wire       ibp_fault_now;          // instruction breakpoint fault in place of the D2 issue
 wire       ibp_issue_hold;         // instruction-breakpoint mode: issue only from a settled idle
