@@ -136,6 +136,7 @@ localparam logic [1:0] FAULT_DOUBLE     = 2'd2;
 reg  [1:0] fault_delivery_state;
 reg        fault_seen_r;
 reg        fault_combine_active;
+reg        pf_delivery_r;           // the delivery in progress is a #PF
 reg        gp_fault_double_r;
 wire       fault_start = any_fault && !fault_seen_r;
 // Either fetch-side fault replaces the next instruction at its boundary.
@@ -322,7 +323,7 @@ always_comb begin
     end
     if (page_fault) begin
         seq_fault_redirect.valid = 1'b1;
-        seq_fault_redirect.target = double_fault_start
+        seq_fault_redirect.target = (double_fault_start && pf_delivery_r)
                                   ? UADDR_DOUBLE_FAULT : UADDR_PAGE_FAULT;
     end
     // A microcode-started delivery that re-enters the entry cluster while its
@@ -372,6 +373,7 @@ always_ff @(posedge clk) begin
         fault_seen_r <= 1'b0;
         fault_begin_r <= 1'b0;
         fault_combine_active <= 1'b0;
+        pf_delivery_r <= 1'b0;
         gp_fault_double_r <= 1'b0;
         triple_fault_reset <= 1'b0;
     end else begin
@@ -389,6 +391,7 @@ always_ff @(posedge clk) begin
             fault_combine_active <= 1'b1;
 
         if (fault_start || (microcode_fault_entry && !microcode_double_fault_r)) begin
+            pf_delivery_r <= fault_start && page_fault;
             case (fault_delivery_state)
                 FAULT_IDLE: begin
                     fault_delivery_state <= FAULT_DELIVERING;
@@ -398,7 +401,11 @@ always_ff @(posedge clk) begin
                     fault_combine_active <= div_overflow;
                 end
                 FAULT_DELIVERING: begin
-                    if (fault_combine_active) begin
+                    // i486 PRM (1992) 9.9.8 (p. 9-17): "If a benign or
+                    // contributory exception is followed by a page fault,
+                    // the two events can be handled in succession."
+                    if (fault_combine_active &&
+                        !(fault_start && page_fault && !pf_delivery_r)) begin
                         fault_delivery_state <= FAULT_DOUBLE;
                         fault_combine_active <= 1'b0;
                     end
@@ -410,6 +417,7 @@ always_ff @(posedge clk) begin
         if (fault_delivery_done && !any_fault) begin
             fault_delivery_state <= FAULT_IDLE;
             fault_combine_active <= 1'b0;
+            pf_delivery_r <= 1'b0;
         end
     end
 end
