@@ -2197,12 +2197,22 @@ end
 wire [19:0] gate_cs_limit = {desc_raw_hi[19:16], TMPC[15:0]};
 wire        gate_off_beyond = desc_raw_hi[23] ? (TMPG[31:12] > gate_cs_limit)
                                               : ((|TMPG[31:20]) || (TMPG[19:0] > gate_cs_limit));
+// i486 PRM (1992) Table 7-1 (p. 7-11), "Checks Made during a Task Switch",
+// has no check of the new EIP against the new CS limit.
+reg         task_cs_test_r;
+always_ff @(posedge clk) begin
+    if (!reset_n || fault_begin_r || i_issue)
+        task_cs_test_r <= 1'b0;
+    else if (uc_exec && uc_addr == 12'h7BB)
+        task_cs_test_r <= 1'b1;
+end
+wire        gate_xfer_test = prot_gate_dest_test && !task_cs_test_r;
 reg         gate_cs_a_annul_r;
 always_ff @(posedge clk) begin
     if (!reset_n || fault_begin_r)
         gate_cs_a_annul_r <= 1'b0;
     else if (uc_exec && uc_addr == 12'h5DA)
-        gate_cs_a_annul_r <= prot_gate_dest_test && gate_off_beyond;
+        gate_cs_a_annul_r <= gate_xfer_test && gate_off_beyond;
     else if (uc_exec && uc_aluop == ALUJMP_OR && uc_alu_src == ALUSRC_CONST_100)
         gate_cs_a_annul_r <= 1'b0;
 end
@@ -3297,7 +3307,7 @@ protection_unit protection_unit_inst (
     .sel_limit_block(prot_sel_limit_block),
     .is_ptovrr(prot_is_ptovrr),
     .gate_dest_test(prot_gate_dest_test),
-    .gate_cs_a_restore(uc_exec && uc_addr == 12'h5FB && prot_gate_dest_test && gate_off_beyond),
+    .gate_cs_a_restore(uc_exec && uc_addr == 12'h5FB && gate_xfer_test && gate_off_beyond),
     .effective_cpl(prot_cpl),
     .transition(prot_transition)
 );
