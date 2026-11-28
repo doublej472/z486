@@ -1657,7 +1657,7 @@ always_ff @(posedge clk) begin
     end else begin
         if (instr_start)
             uc_flags <= {eflags[31:17], eflags[16] && !clear_rf, eflags[15:0]};
-        if (flag2_ucflags_p) begin
+        if (flag2_ucflags_p && (!instr_start || flag2_eflags_p)) begin
             uc_flags[0]  <= flag2_cf_r;
             uc_flags[4]  <= flag2_af_r;
             uc_flags[11] <= flag2_of_r;
