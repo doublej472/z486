@@ -2599,10 +2599,17 @@ assign fetch_limit_rem = fetch_redir_v ? fetch_limit_rem_redir : fetch_limit_rem
 // checks the new task's EIP after the switch and faults in the new task),
 // 651h (IRET to V86, whose segment-register loads follow the PREF), and the
 // PREFs that refetch at the current EIP rather than transfer (20Dh RPTI
-// restart, 3D5h, 7EDh, 935h).
+// restart, 3D5h, 7EDh).
 wire xfer_pref_site = !((uc_addr == 12'h7D1) || (uc_addr == 12'h651) ||
                         (uc_addr == 12'h20D) || (uc_addr == 12'h3D5) ||
-                        (uc_addr == 12'h7ED) || (uc_addr == 12'h935));
+                        (uc_addr == 12'h7ED));
+// synthesis translate_off
+// Each excluded site must stay a PREF word: a microcode reshuffle that moves
+// one would otherwise turn its compare into a silent no-op.
+always_ff @(posedge clk)
+    if (reset_n && uc_exec && !xfer_pref_site && !uc_ctl_pref)
+        $fatal(1, "xfer_pref_site: excluded word %03x is not a PREF", uc_addr);
+// synthesis translate_on
 reg  xfer_pref_r;                   // last cycle's q_flush was a checked microcode PREF
 always_ff @(posedge clk or negedge reset_n)
     if (!reset_n) xfer_pref_r <= 1'b0;
