@@ -561,15 +561,19 @@ always_ff @(posedge clk or negedge reset_n) begin
                     // prefix run: the group shares one field, and LOCK on a
                     // string instruction must still raise #UD (Intel486 PRM,
                     // LOCK: "#UD if LOCK is used with an instruction not
-                    // listed"), whichever prefix comes last.
+                    // listed"), whichever prefix comes last.  Of F2 and F3
+                    // the first one chooses the repeat condition: a real
+                    // Am486DX4 repeats F3 F2 CMPSB / SCASB as REPE and F2 F3
+                    // as REPNE (PC-9821 core docs/probes/CPUEDGE-XE10.TXT,
+                    // K-REP-BOTH).
                     8'hf0: prefix_rep_lock <= PREFIX_LOCK;
                     8'hf2: begin
-                        if (prefix_rep_lock != PREFIX_LOCK)
+                        if (prefix_rep_lock == PREFIX_NOREPLOCK)
                             prefix_rep_lock <= PREFIX_REPNE;
                         prefix_rep <= 1'b1;
                     end
                     8'hf3: begin
-                        if (prefix_rep_lock != PREFIX_LOCK)
+                        if (prefix_rep_lock == PREFIX_NOREPLOCK)
                             prefix_rep_lock <= PREFIX_REP;
                         prefix_rep <= 1'b1;
                     end
