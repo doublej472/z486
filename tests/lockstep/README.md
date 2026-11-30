@@ -100,7 +100,7 @@ difference, to `$LOCKSTEP_CACHE/run-<set>/results.txt`:
 
 ```
 program                      step                   pipe                   listed         verdict
-dir/xferlim                  state                  final                  B7             known
+dir/stkwrap2                 state                  final                  B8             known
 dir/len18                    state                  flow                   D-len15        known
 pmd/b6min                    ok                     ok                     -              pass
 ```

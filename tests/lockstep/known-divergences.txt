@@ -13,15 +13,10 @@
 # Fixed and no longer listed: B1 (dir/esc3, dir/esc4), B2 (dir/esc2, rand/g10, r224, g102,
 # g114), B6 (pmd/b6*, rand/g25, g118),
 # B15 (pmd/gdtlim_p58only, gdtlim_jmp, ldtlim, rand/g164, g301); B4 and B4a
-# (pmd/retf_fault, iret_fault); B5 (dir/intr1); B9 (pmd/intlim3); B7 in protected mode
-# (pmd/intlim2, intlim3); B4a-int (pmd/intlim); B7-DF (pm/pm8); B11 (dir/into, rc_into_,
+# (pmd/retf_fault, iret_fault); B5 (dir/intr1); B9 (pmd/intlim3); B7 (pmd/intlim2, intlim3,
+# dir/xferlim); B4a-int (pmd/intlim); B7-DF (pm/pm8); B11 (dir/into, rc_into_,
 # io_*, rc2_cx3, rc3_*, salc_50, sl_*, rand/r139, r141, g150, g193).
 # B3's over-15-byte programs are listed as D-len15: 86Box has no length limit.
-
-# B7: transfer to an EIP beyond the CS limit faults at the target (pushed IP = target).
-# Fixed in protected mode; real and V86 mode keep the fetch-time #GP at the target
-# (the i486 PRM states the transfer-time check only for protected mode)
-B7   dir/xferlim    step,pipe
 
 # B8: o32 PUSH Sreg straddling the 16-bit stack wrap: no #SS
 B8   dir/stkwrap2   step,pipe

@@ -2608,14 +2608,13 @@ always_ff @(posedge clk or negedge reset_n)
     if (!reset_n) xfer_pref_r <= 1'b0;
     else          xfer_pref_r <= uc_exec && uc_ctl_pref && !uc_pref_suppress_prev &&
                                  !early_redirected && xfer_pref_site;
-// Protected mode only.  The PRM states the target check in the protected-
-// mode operations and exception lists; for real and V86 mode it lists only
-// operand overruns and, for interrupt 13, "An attempt to execute past the
-// end of CS segment" (Real-Address Mode exception table), which the
-// fetch-time #GP at the target already raises.
-wire xfer_check_mode = pe && !vm;
+// Every mode.  Intel SDM vol. 2, JMP / CALL / RET / IRET Operation, applies
+// "IF tempEIP is not within code segment limit THEN #GP(0)" in real and V86
+// mode too, and a real Am486DX4 faults at the transfer there (PC-9821 core
+// docs/probes/CPUEDGE-XE10.TXT, rows A-RM-* and A-V86-*: near and far JMP /
+// CALL to offset 1F800h, the transfer's CS:IP pushed, a CALL pushes nothing).
 wire xfer_redir_beyond = (fetch_limit_rem_redir == 6'd0);
-assign xfer_limit_gp = xfer_pref_r && core_live && xfer_redir_beyond && xfer_check_mode;
+assign xfer_limit_gp = xfer_pref_r && core_live && xfer_redir_beyond;
 // Aligned with event_control's fault_begin_r: a transfer-limit #GP gives back
 // an inner-level CPL commit as well (protection.sv, outer_rb_inner_r).
 always_ff @(posedge clk or negedge reset_n)
@@ -2642,7 +2641,7 @@ always_ff @(posedge clk or negedge reset_n)
             xfer_hw_r <= 1'b0;
         fetch_limit_rem_zero_r <= (fetch_limit_rem == 6'd0);
     end
-assign xfer_limit_rewind = xfer_hw_r && fetch_limit_rem_zero_r && xfer_check_mode;
+assign xfer_limit_rewind = xfer_hw_r && fetch_limit_rem_zero_r;
 
 // CR3 write detection for TLB flush
 assign cr3_write = uc_exec && uc_buscode == BUSOP_SPCR && uc_dest == DEST_PDBR;
