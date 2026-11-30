@@ -897,6 +897,7 @@ task automatic build_struct_work(
     logic        instr_bswap;
     logic        instr_loadall;
     logic        instr_mov_tr;
+    logic        modrm_reg_only;
     logic        instr_xadd;
     logic        instr_cmpxchg;
     logic        instr_invd;
@@ -1066,9 +1067,17 @@ task automatic build_struct_work(
                             ? (opcode[0] ? 2'd1 : 2'd0)
                             : w.entry.operand_size;
 
+        // MOV CR/DR/TR (0F 20-27) ignore the mod field (Intel SDM vol. 2,
+        // MOV-Move to/from Control Registers: "The 2 bits in the mod field
+        // are ignored"; a real Am486DX4 runs 0F 20 06/46/86 and 0F 21 06 as
+        // three-byte register forms, PC-9821 core docs/probes/CPUEDGE-XE10.TXT
+        // row M-SREG-CRMOD): no SIB or displacement, the register form.
+        modrm_reg_only = prefix_0f && (opcode[7:3] == 5'b00100);
         if (has_modrm) begin
-            has_sib = addr32 && (modrm[7:6] != 2'b11) && (modrm[2:0] == 3'b100);
-            disp_size = has_sib ? 3'd0 : modrm_disp_size(addr32, modrm, 8'h00, 1'b0);
+            has_sib = addr32 && (modrm[7:6] != 2'b11) && (modrm[2:0] == 3'b100) &&
+                      !modrm_reg_only;
+            disp_size = (has_sib || modrm_reg_only) ? 3'd0
+                                                    : modrm_disp_size(addr32, modrm, 8'h00, 1'b0);
             s_len = 3'd2;
 
             unique case (ctl_bits[11:10])
@@ -1085,7 +1094,7 @@ task automatic build_struct_work(
                 imm_total_size = 3'd0;
 
             w.entry.has_modrm = 1'b1;
-            w.entry.modrm = modrm;
+            w.entry.modrm = {modrm[7:6] | {2{modrm_reg_only}}, modrm[5:0]};
             w.entry.has_sib = has_sib;
             w.entry.sib = 8'h00;
             w.entry.imm_size = imm_total_size;
