@@ -380,7 +380,8 @@ always_ff @(posedge clk) begin
         fault_seen_r <= any_fault;
         // The events that start a delivery (below), one cycle late.  Not the
         // delivery state itself: a failing LAR/LSL/VERR/VERW probe also lands
-        // in the entry cluster (uc 86C-86F) and leaves that state set.
+        // in the entry cluster (uc 86E) and leaves that state set until the
+        // next delivery completes.
         fault_begin_r <= fault_start || microcode_fault_entry;
         triple_fault_reset <= 1'b0;
 
@@ -408,6 +409,12 @@ always_ff @(posedge clk) begin
                         !(fault_start && page_fault && !pf_delivery_r)) begin
                         fault_delivery_state <= FAULT_DOUBLE;
                         fault_combine_active <= 1'b0;
+                    end else begin
+                        // No delivery raises #DE, so a #DE here meets the
+                        // state a failing selector probe left set (see
+                        // fault_begin_r): it takes its contributory mark as
+                        // from IDLE.
+                        fault_combine_active <= div_overflow;
                     end
                 end
                 default:          triple_fault_reset <= 1'b1;
