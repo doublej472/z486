@@ -3986,9 +3986,14 @@ always_ff @(posedge clk) begin
     end
 
     // Hardware breakpoint status: the #DB redirect edge records B0-B3 before
-    // the delivery microcode reads DR6 (the TF entry ORs in BS next).
+    // the delivery microcode reads DR6 (the TF entry ORs in BS next).  A
+    // data-breakpoint #DB replaces B0-B3 with its own matches: on a real
+    // Am486DX4 the #DB taken on a #DB delivery's push leaves only that
+    // push's B0 (PC-9821 core docs/probes/CPUEDGE-XE10.TXT, R-DB-FRAME
+    // d6=FFFF0FF1); Intel SDM vol. 3, DR6: "Certain debug exceptions may
+    // clear bits 0-3".
     if (db_trap_taken && |db_data_hit_r)
-        DR6[3:0] <= DR6[3:0] | db_data_hit_r;
+        DR6[3:0] <= db_data_hit_r;
     else if (ibp_fault_taken)
         DR6[3:0] <= DR6[3:0] | (ibp_match_r & dr_exec_en);
 
