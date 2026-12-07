@@ -1,5 +1,6 @@
 `include "z486_platform.svh"
 `include "z486_types.svh"
+`include "z486_memmap.svh"
 
 module z486
 #(
@@ -11,13 +12,17 @@ module z486
     parameter ENABLE_X87 = 0,
     parameter ENABLE_DEVICE_MMIO = 0,
     parameter [31:0] DEVICE_MMIO_MASK = 32'hff00_0000,
-    parameter bit ENABLE_HW_DEBUG = 1'b0
+    parameter bit ENABLE_HW_DEBUG = 1'b0,
+    // Memory-map template (z486_memmap.svh; the PC-98 map: z486_pc98_preset.svh)
+    `Z486_MEMMAP_PARAMS
 )
 (
     input              clk,
     input              reset_n,
     input              device_mmio_enable,
     input      [31:0]  device_mmio_base,
+    input              win0_unmapped,      // opens template window 0 (its target is not RAM)
+    input      [31:0]  ram_cache_top,      // cacheable-RAM top, read with RAM_BOUND_ENABLE
 
     // 32-bit bus interface (ready/valid handshake)
     output     [31:2]  addr,
@@ -156,6 +161,11 @@ module z486
                                (sf_lazy_w ? 32'h0000_0080 : 32'd0) |
                                (pf_lazy_w ? 32'h0000_0004 : 32'd0))
                             : EFLAGS;
+    // synthesis translate_off
+    // The A20 gate clears physical bit 20 only (cache_unit, z486_mmu_arb).
+    initial if (A20_MASK_OFF !== 32'hffef_ffff)
+        $fatal(1, "z486: A20_MASK_OFF %h is not supported (bit 20 only)", A20_MASK_OFF);
+    // synthesis translate_on
 
     // Public named aliases for testbenches / cosim / hw_dbg
     wire [31:0] EAX = gm[0];
@@ -405,6 +415,8 @@ module z486
     reg [19:0]    rep_ds_off_hi_r, rep_ds_lin_hi_r, rep_ds_pfn_r;
     reg [12:0]    rep_ds_next_lin_lo_r, rep_ds_next_off_lo_r;
     reg           ss_wr_valid_r, ss_wr_is_vga_r, ss_wr_c12_r;
+    // The memory map's live inputs, a cycle late: a change voids the cached stack-page verdict
+    reg           map_a20_q_r, map_win0_q_r;
     reg [19:0]    ss_wr_off_hi_r, ss_wr_pfn_r;
 
     // BCD AAM 8-step restoring divider registers
@@ -535,6 +547,8 @@ module z486
     wire  [127:0] icache_rdata;
     wire          walk_biu_pending;
     wire          dcache_stores_drained;
+    wire          icache_resp_uncached;
+
 
     // =========================================================================
     // Prefetch + BTB + RSB (`z486_btb_pf`)
@@ -707,10 +721,13 @@ module z486
         .ICACHE_SET_BITS       (ICACHE_SET_BITS),
         .ENABLE_X87            (ENABLE_X87),
         .ENABLE_DEVICE_MMIO    (ENABLE_DEVICE_MMIO),
-        .DEVICE_MMIO_MASK      (DEVICE_MMIO_MASK)
+        .DEVICE_MMIO_MASK      (DEVICE_MMIO_MASK),
+        `Z486_MEMMAP_PASS
     ) memory_inst (
         .clk                               (clk),
         .reset_n                           (reset_n),
+        .win0_unmapped                     (win0_unmapped),
+        .ram_cache_top                     (ram_cache_top),
         .a20_enable                        (a20_enable),
         .cache_enable                      (!cache_off_req && !cache_off_sim),
         .x87_off                           (x87_off),
@@ -762,6 +779,7 @@ module z486
         .icache_req_accepted               (icache_req_accepted),
         .icache_req_complete               (icache_req_complete),
         .icache_rdata                      (icache_rdata),
+        .icache_resp_uncached              (icache_resp_uncached),
         .snoop_addr                        (snoop_addr),
         .snoop_valid                       (snoop_valid),
         .addr                              (addr),
@@ -782,6 +800,7 @@ module z486
 
     logic              tlb_flush_all, tlb_invlpg_valid;
     logic [31:0]       tlb_invlpg_lin;
+
     logic              dbg_data_clear;
     wire  [3:0]        dbg_data_match;
     wire               dbg_data_trap_hit;
@@ -821,9 +840,10 @@ module z486
     wire  [63:0]       mmu_auth_rdata64;
     wire  [31:0]       mmu_auth_lin;
 
-    z486_mmu_arb mmu_inst (
+    z486_mmu_arb #(`Z486_MEMMAP_PASS) mmu_inst (
         .clk                               (clk),
         .reset_n                           (reset_n),
+        .win0_unmapped                     (win0_unmapped),
         .a20_enable                        (a20_enable),
         .pe                                (pe),
         .vm                                (vm),
@@ -4580,6 +4600,8 @@ module z486
             rep_ds_pfn_r         <= 20'd0;
             ss_wr_valid_r      <= 1'b0;
             ss_wr_is_vga_r     <= 1'b0;
+            map_a20_q_r        <= 1'b1;
+            map_win0_q_r       <= 1'b0;
             ss_wr_c12_r        <= 1'b0;
             ss_wr_off_hi_r     <= 20'd0;
             ss_wr_pfn_r        <= 20'd0;
@@ -4738,7 +4760,10 @@ module z486
             dr7_any_en_r   <= (DR7[7:0] != 8'd0);
             cs_limit_max_r   <= segs[ZSEG_CS].flags[6] && (segs[ZSEG_CS].limit_raw == 20'hFFFFF);
             cs_limit_ge64k_r <= segs[ZSEG_CS].flags[6] || (&segs[ZSEG_CS].limit_raw[15:0]);
+            map_a20_q_r  <= a20_enable;
+            map_win0_q_r <= win0_unmapped;
             if (tlb_flush_all || tlb_invlpg_valid || (ex_state == EX_PM_WAIT) || ex_seg_or_sys_op_r ||
+                (map_a20_q_r != a20_enable) || (map_win0_q_r != win0_unmapped) ||
                 (ex_uop.op == OP_SEG_LOAD_RM) || (ex_uop.op == OP_FLAGS_CTL) || (ex_uop.op == OP_SYS_OP)) begin
                 ss_wr_valid_r <= 1'b0;
             end

@@ -1,4 +1,5 @@
 z486_pkg.sv
+z486_cache_map_pkg.sv
 z486_roms.sv
 dsp_mul.sv
 z486_eu2_sidecar.sv

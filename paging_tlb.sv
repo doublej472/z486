@@ -41,6 +41,7 @@ module paging_tlb
     input               vipt_refill_writable,
     input               vipt_refill_user,
     input               vipt_refill_dirty,
+    input               vipt_refill_dev,  // device page (z486_mmu_arb memmap_page_dev)
 
     // Update interface (from page walker)
     input               update_valid,
@@ -49,6 +50,7 @@ module paging_tlb
     input               update_writable,
     input               update_user,
     input               update_dirty,
+    input               update_dev,       // device page (z486_mmu_arb memmap_page_dev)
 
     // Invalidate all entries (on CR3 write)
     input               invalidate_all,
@@ -94,7 +96,7 @@ logic        lookup_vga_q [2];
 // Each 39-bit x 32 copy fills two 32x20 Cyclone V MLABs completely.
 `Z486_DISTRIBUTED_RAM reg [38:0] lookup_copy0 [0:31];
 `Z486_DISTRIBUTED_RAM reg [38:0] lookup_copy1 [0:31];
-wire update_is_vga = is_device_page(update_pfn);
+wire update_is_vga = update_dev;
 always_ff @(posedge clk) begin
     if (tlb_write && !victim_way) begin
         lookup_copy0[update_set] <= {update_tag, update_pfn, update_writable, update_user, update_dirty, update_is_vga};
@@ -219,7 +221,7 @@ wire [39:0] vipt_upd_entry    = {vipt_epoch, update_vpn[19:8], update_pfn,
 wire [39:0] vipt_refill_entry = {vipt_epoch, vipt_refill_vpn[19:8],
                                  vipt_refill_pfn, vipt_refill_writable,
                                  vipt_refill_user, vipt_refill_dirty,
-                                 is_device_page(vipt_refill_pfn)};
+                                 vipt_refill_dev};
 
 always_ff @(posedge clk) begin
     if (invalidate_page) begin
