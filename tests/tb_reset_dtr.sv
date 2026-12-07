@@ -10,6 +10,12 @@
 // The Intel486 documents disagree (Intel486 Programmer's Reference Manual 1992,
 // Table 10-1, and the Intel486 DX2 data sheet, Table 6.2: "IDTR Base = 0,
 // Limit=3FFh"; neither lists GDTR); the machine is followed.
+//
+// DX after reset holds the component identifier, DH = 04h for the Intel486
+// family (Intel486 Programmer's Reference Manual 1992, section 10.1; the
+// PC-9821Xe10 reads EDX = 00000432h after a CPU reset, the PC-9821 core
+// repository's docs/probes/KIT2-XE10-RSTDTR.TXT:2). The model and stepping
+// in DL are a platform choice and are not checked.
 `timescale 1ns/1ns
 module tb_reset_dtr;
     reg clk = 0;
@@ -40,10 +46,10 @@ module tb_reset_dtr;
     // The reset-vector line (FFFFFFF0h, DS base 0):
     //   0F 01 0E 00 01   sidt [0100h]
     //   0F 01 06 08 01   sgdt [0108h]
+    //   89 16 10 01      mov [0110h], dx
     //   EB FE            jmp $
-    //   90 90 90 90
     localparam logic [127:0] RESET_LINE =
-        128'h90909090_FEEB0108_06010F01_000E010F;
+        128'hFEEB0110_16890108_06010F01_000E010F;
 
     // Byte image of the writes below 200h, sentinel AAh.
     reg [7:0] mem [0:511];
@@ -70,7 +76,8 @@ module tb_reset_dtr;
         repeat (5) @(negedge clk);
         reset_n = 1;
         // Both stores have landed when the GDTR base's third byte is written.
-        do @(negedge clk); while (mem[16'h10A + 2] === 8'hAA || mem[16'h102 + 2] === 8'hAA);
+        do @(negedge clk); while (mem[16'h10A + 2] === 8'hAA || mem[16'h102 + 2] === 8'hAA ||
+                                  mem[16'h111] === 8'hAA);
         repeat (20) @(negedge clk);
         if (w16(16'h100) !== 16'hFFFF || w24(16'h102) !== 24'h0)
             $fatal(1, "IDTR after reset reads %04x:%06x, expected FFFF:000000",
@@ -78,6 +85,8 @@ module tb_reset_dtr;
         if (w16(16'h108) !== 16'hFFFF || w24(16'h10A) !== 24'h0)
             $fatal(1, "GDTR after reset reads %04x:%06x, expected FFFF:000000",
                    w16(16'h108), w24(16'h10A));
+        if (mem[16'h111] !== 8'h04)
+            $fatal(1, "DX after reset reads %04x, expected DH = 04 (Intel486 family)", w16(16'h110));
         $display("RESET DTR TEST PASS");
         $finish;
     end

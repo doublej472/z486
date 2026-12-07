@@ -73,13 +73,39 @@ module tb_protected_mode #(
     wire        inta;
     wire        triple_fault_reset;
 
+    // +cpu_speed=N throttles the CPU (0 = full speed): cpu_ce_gen.sv gates the
+    // CPU's clock, and everything on the bus side of the CPU runs on the
+    // ungated clk.  clk is 85 MHz for the rate generator (TB_CLOCK_KHZ).
+    localparam int TB_CLOCK_KHZ = 85000;
+    bit [3:0] cpu_speed_sel = 4'd0;
+    initial begin
+        int speed;
+        if ($value$plusargs("cpu_speed=%d", speed))
+            cpu_speed_sel = speed[3:0];
+    end
+    wire cpu_ce;   // bus_ce: the CPU gets the clock edge that ends this cycle
+    wire cclk;     // the CPU's gated clock
+    cpu_ce_gen #(.CLOCK_RATE_KHZ(TB_CLOCK_KHZ)) throttle (
+        .clk(clk), .reset_n(reset_n), .speed_sel(cpu_speed_sel), .cpu_ce(cpu_ce));
+    cpu_clk_gate cpu_gate (.clk(clk), .ena(cpu_ce), .gclk(cclk));
+    initial begin
+        #1;
+        if (cpu_speed_sel != 0)
+            $display("[TB] throttle: speed %0d = %0d kHz of %0d kHz",
+                     cpu_speed_sel, throttle.rate_khz(cpu_speed_sel), TB_CLOCK_KHZ);
+    end
+    // The bus side's pulse inputs reach the CPU only on its enabled edges.
+    wire resp_valid_h, resp_backpressure;
+    cpu_pulse_hold hold_resp (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
+        .pulse_i(resp_valid), .pulse_o(resp_valid_h), .stall(resp_backpressure));
+
     z486 #(
         .ENABLE_X87(ENABLE_X87),
         .ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX),
         .DCACHE_SET_BITS(DCACHE_SET_BITS),
         .DCACHE_LINE_WRAP(DCACHE_LINE_WRAP)
     ) dut (
-        .clk               (clk),
+        .clk               (cclk),
         .reset_n           (reset_n),
         .device_mmio_enable(1'b0),
         .device_mmio_base  (32'd0),
@@ -94,7 +120,7 @@ module tb_protected_mode #(
         .ready             (ready),
         .write             (write),
         .io                (io),
-        .resp_valid        (resp_valid),
+        .resp_valid        (resp_valid_h),
         .line_resp_valid   (1'b0),
         .intr              (intr),
         .nmi               (nmi),
@@ -104,7 +130,6 @@ module tb_protected_mode #(
         .snoop_addr        (32'd0),
         .snoop_valid       (1'b0),
         .a20_enable        (1'b1),
-        .cpu_speed_sel     (3'd0),
         .fast_off_req      (1'b0),
         .cache_off_req     (1'b0),
         .x87_off_req       (1'b0),
@@ -239,7 +264,10 @@ module tb_protected_mode #(
             if (intr_regap_count == 1) intr <= 1'b1;
         end
 
-        if (inta_resp_pending) begin
+        if (resp_backpressure) begin
+            // A response is waiting for the CPU's next enabled edge: present
+            // nothing new until it is consumed (cpu_pulse_hold's contract).
+        end else if (inta_resp_pending) begin
             resp_valid        <= 1'b1;
             din               <= inta_resp_data;
             inta_resp_pending <= 1'b0;
@@ -263,7 +291,7 @@ module tb_protected_mode #(
             rd_remaining <= rd_remaining - 8'd1;
         end
 
-        if (valid && ready && !rd_busy) begin
+        if (valid && ready && !rd_busy && cpu_ce) begin
             if (inta) begin
                 ready             <= 1'b0;
                 inta_resp_pending <= 1'b1;
@@ -331,6 +359,16 @@ module tb_protected_mode #(
                             $display("  TEST PASSED!");
                             $display("  Total cycles: %0d", cycle);
                             $display("  Total instructions: %0d", instruction_count);
+                            // +arch_digest: a hash of final memory, for
+                            // test_throttle_invariance.py (the status write is
+                            // I/O, so posted stores have drained).
+                            if ($test$plusargs("arch_digest")) begin
+                                longint unsigned digest;
+                                digest = 64'hcbf29ce484222325;
+                                for (int unsigned a = 0; a < MEM_SIZE; a++)
+                                    digest = (digest ^ {56'd0, mem[a]}) * 64'h00000100000001b3;
+                                $display("ARCH_DIGEST memhash=%016x", digest);
+                            end
                             $display("========================================");
                             test_done <= 1'b1;
                         end else if (dout[7:0] == 8'hFF) begin
@@ -346,6 +384,8 @@ module tb_protected_mode #(
                         end
                     end else if (port == 16'h00E4) begin
                         test_data <= dout;
+                        if ($test$plusargs("trace_io"))
+                            $display("TEST DATA: 0x%08X", dout);
                     end else if (port == 16'h00C4) begin
                         dma_poke_addr <= dout;
                     end else if (port == 16'h00C8) begin
@@ -356,6 +396,9 @@ module tb_protected_mode #(
                             if (be[3]) mem[dma_poke_addr+3] <= dout[31:24];
                         end
                     end else if (port == 16'h00D0) begin
+                        if ($test$plusargs("trace_io"))
+                            $display("SIGNAL: INTR pulse delay=%0d width=%0d",
+                                     dout[31:16], dout[15:0]);
                         if (dout[31:16] == 16'd0) begin
                             intr            <= 1'b1;
                             intr_drop_count <= (dout[15:0] == 16'd0) ? 1 : 32'(dout[15:0]);
@@ -366,6 +409,12 @@ module tb_protected_mode #(
                     end else if (port == 16'h00DC) begin
                         bench_uops <= dout;
                     end else if (port == 16'h00E8) begin
+                        if ($test$plusargs("trace_io") && dout[7:0] >= 8'h01 && dout[7:0] <= 8'h03)
+                            $display("SIGNAL: %s requested (mode=%0d, cyc=%0d, instr=%0d)",
+                                     (dout[7:0] == 8'h02) ? "NMI" : "INTR", dout[7:0],
+                                     signal_delay_cycles, signal_delay_instr);
+                        if ($test$plusargs("trace_io") && dout[7:0] == 8'h04)
+                            $display("SIGNAL: INTR armed for hardwired load boundary");
                         if (dout[7:0] == 8'h01 || dout[7:0] == 8'h03) begin
                             intr_request <= 1'b1;
                             if (signal_delay_instr > 0) intr_instr_remaining <= signal_delay_instr;
@@ -588,9 +637,14 @@ module tb_protected_mode #(
 
     end
 
-    always @(posedge clk) begin
+    // Real time, in clk cycles (what the guest reads back on port 0xFC).
+    always @(posedge clk) if (reset_n) cycle <= cycle + 1;
+
+    // Main test loop, in CPU time: interrupt and NMI placement counts the
+    // CPU's own clock edges, so a cycle-placed interrupt keeps its place in
+    // the instruction stream at every throttle setting.
+    always @(posedge cclk) begin
         if (reset_n) begin
-            cycle <= cycle + 1;
 
             if (triple_fault_reset && $test$plusargs("expect_triple_fault")) begin
                 $display("  TEST PASSED! Triple-fault reset requested.");
