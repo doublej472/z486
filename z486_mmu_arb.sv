@@ -191,7 +191,7 @@ module z486_mmu_arb (
                 max_off33 = s_flags[7] ? 33'h0_FFFF_FFFF : 33'h0_0000_FFFF;
 
                 // Compute independent fault predicates in parallel from pure pre-registered descriptor fields!
-                f_null = pm_chk && (s_sel_hi == 14'd0);
+                f_null = pm_chk && (s_sel_hi == 14'd0) && !s_flags[11];
                 f_np   = pm_chk && !s_flags[8];
                 f_rw   = pm_chk && ((is_wr && (is_code || !stype[1])) ||
                                     (!is_wr && is_code && !stype[1]));
