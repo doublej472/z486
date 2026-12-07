@@ -352,7 +352,7 @@ module z486
     reg         pri_sup_wb_r;
     reg         pri_br_res_r, pri_br_taken_r, pri_br_tgt_eq_r;
     reg [31:0]  pri_br_tgt_r;
-    reg         pri_fault_r, pri_fherr_r;
+    reg         pri_fault_r, pri_fherr_r, pri_gd_r;
     reg [7:0]   pri_fvec_r;
     reg         bp_chk_done_r;
     reg [31:0]  bp_chk_lin_r;
@@ -2607,6 +2607,7 @@ module z486
     logic [7:0]  core_fvec_c;
     logic        core_fherr_c;
     logic        core_sti_inhibit_c;
+    logic        core_gd_c;
 
     always_comb begin
         logic [31:0] ea_v, bit_adj, wmask_v, acc_v;
@@ -2650,6 +2651,7 @@ module z486
         core_fvec_c           = 8'd0;
         core_fherr_c          = 1'b0;
         core_sti_inhibit_c    = 1'b0;
+        core_gd_c             = 1'b0;
 
         // Pre-registered EA from D2->EX / MSROM->EX (zero EX1 calc_ea_fn instance!)
         ea_v = cur_mem_off;
@@ -2919,14 +2921,20 @@ module z486
                             core_do_fault_c = 1'b1; core_fvec_c = 8'd6;
                         end
                     end
-                    SYS_MOV_FROM_DR: begin
-                        case (cidx)
-                            3'd0, 3'd1, 3'd2, 3'd3: core_res_c = DR03[cidx[1:0]];
-                            3'd4, 3'd6:             core_res_c = DR6;
-                            default:                core_res_c = DR7;
-                        endcase
+                    SYS_MOV_FROM_DR, SYS_MOV_TO_DR: begin
+                        // DR7.GD: any DR access is a #DB fault (Intel486 PRM 11.2.2, 11.3.1.3)
+                        if (DR7[13]) begin
+                            core_do_fault_c = 1'b1; core_fvec_c = 8'd1; core_gd_c = 1'b1;
+                        end else if (ex_uop.imm15 == SYS_MOV_TO_DR) begin
+                            core_sup_wb_c = 1'b1;
+                        end else begin
+                            case (cidx)
+                                3'd0, 3'd1, 3'd2, 3'd3: core_res_c = DR03[cidx[1:0]];
+                                3'd4, 3'd6:             core_res_c = DR6;
+                                default:                core_res_c = DR7;
+                            endcase
+                        end
                     end
-                    SYS_MOV_TO_DR: core_sup_wb_c = 1'b1;
                     SYS_MOV_FROM_TR: begin
                         if (cidx < 3'd3) begin core_do_fault_c = 1'b1; core_fvec_c = 8'd6; end
                         else core_res_c = 32'd0;
@@ -4601,6 +4609,7 @@ module z486
             pri_halted_next_r  <= 1'b0;
             pri_cmpxchg_eax_r  <= 1'b0;
             pri_fault_r        <= 1'b0;
+            pri_gd_r           <= 1'b0;
             pri_fherr_r        <= 1'b0;
             pri_fvec_r         <= 8'd0;
             bp_chk_done_r      <= 1'b0;
@@ -5209,6 +5218,10 @@ module z486
                 EX_PRI_WR: begin
                     if (pri_fault_r) begin
                         load_ag_to_m = 1'b0;
+                        if (pri_gd_r) begin
+                            DR6     <= DR6 | 32'h0000_2000;
+                            DR7[13] <= 1'b0;
+                        end
                         start_fault0_task(pri_fvec_r, pri_fherr_r);
                     end else if (!cur_is_store_mem) begin
                         if (ex_uop.sec_op == SEC_PUSH || ex_uop.sec_op == SEC_ST_EDI) begin
@@ -5821,6 +5834,7 @@ module z486
                 ex_sec_from_mem_r <= (pri_mode == 3'd1) || (pri_mode == 3'd7);
                 pri_cmpxchg_eax_r <= (pri_mode == 3'd5) && latch_cmpxchg_eax_c;
                 pri_fault_r       <= (pri_mode == 3'd5) && core_do_fault_c;
+                pri_gd_r          <= (pri_mode == 3'd5) && core_gd_c;
                 pri_upd_szp_r     <= (pri_mode == 3'd5) ? latch_upd_szp_c :
                                      (pri_mode == 3'd6) ? core_upd_szp_c  : 1'b0;
                 if (pri_mode == 3'd5) begin
