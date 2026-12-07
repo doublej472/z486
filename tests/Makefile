@@ -31,7 +31,6 @@ X87_RTL := $(X87_DIR)/x87_pkg.sv \
 
 RTL_SRCS := $(Z486_DIR)/z486_pkg.sv \
 			$(Z486_DIR)/z486_roms.sv \
-			$(Z486_DIR)/cpu_throttle.sv \
 			$(Z486_DIR)/dsp_mul.sv \
 			$(Z486_DIR)/z486_eu2_sidecar.sv \
 			$(Z486_DIR)/z486_eu3_x87.sv \
@@ -90,7 +89,7 @@ TB386_SRCS := tb_test386.sv
 CPP386_SRCS := sim_main_test386.cpp
 
 # protected mode testbench sources
-TB_PROT_SRCS := tb_protected_mode.sv
+TB_PROT_SRCS := tb_protected_mode.sv cpu_ce_gen.sv
 CPP_PROT_SRCS := sim_main_protected_mode.cpp
 CPP_QUAKE_SNAPSHOT_SRCS := sim_main_quake_snapshot.cpp
 
@@ -441,8 +440,26 @@ test-release:
 	$(MAKE) -j1 test-l1-icache test-memory-order test-reset-dtr test-reset-sweep
 	$(MAKE) -j1 obj_dir/Vtb_protected_mode
 	./test_protected_mode.py --strict
+	$(MAKE) -j1 test-protected-throttled test-throttle-rate test-throttle-invariance
 	$(MAKE) -j1 test-simple test-x87-fifo test-x87-core test-x87-executor test-x87-sequencer
 	$(MAKE) -j1 obj_dir_x87/Vtb_protected_mode
 	Z486_ENABLE_X87=1 Z486_TESTBENCH=$(CURDIR)/obj_dir_x87/Vtb_protected_mode ./test_protected_mode.py --strict
 	$(MAKE) -j1 test-x87-integer
 	$(MAKE) -j1 dhrystone
+
+# A throttled CPU is the same CPU seeing fewer clock edges (tests/cpu_ce_gen.sv
+# gates the bench CPU's clock; memory and I/O run at the full rate).
+THROTTLE_SELS ?= 3 7
+INVARIANCE_LATS ?= 1 9
+.PHONY: test-protected-throttled test-throttle-rate test-throttle-invariance
+test-protected-throttled: obj_dir/Vtb_protected_mode
+	for s in $(THROTTLE_SELS); do SIM_PLUSARGS=+cpu_speed=$$s ./test_protected_mode.py --strict || exit 1; done
+
+# Throttled time is the requested time, a REP string included.
+test-throttle-rate: obj_dir/Vtb_protected_mode
+	./test_throttle_rate.py
+
+# Every program's architectural result is identical to full speed at each
+# (throttle setting, memory latency).
+test-throttle-invariance: obj_dir/Vtb_protected_mode
+	./test_throttle_invariance.py --jobs $(JOBS) --sel $(THROTTLE_SELS) --lat $(INVARIANCE_LATS)

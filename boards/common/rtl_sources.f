@@ -1,6 +1,5 @@
 z486_pkg.sv
 z486_roms.sv
-cpu_throttle.sv
 dsp_mul.sv
 z486_eu2_sidecar.sv
 z486_eu3_x87.sv

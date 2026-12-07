@@ -11,7 +11,6 @@ module z486
     parameter ENABLE_X87 = 0,
     parameter ENABLE_DEVICE_MMIO = 0,
     parameter [31:0] DEVICE_MMIO_MASK = 32'hff00_0000,
-    parameter [6:0] CLOCK_RATE_MHZ = 7'd85,
     parameter bit ENABLE_HW_DEBUG = 1'b0
 )
 (
@@ -49,7 +48,6 @@ module z486
     input              a20_enable,
 
     // Dev menu / speed controls
-    input       [2:0]  cpu_speed_sel,
     input              fast_off_req,
     input              cache_off_req,
     input              x87_off_req,
@@ -422,24 +420,6 @@ module z486
     logic [15:0] exc_notify_err;
     logic irq_notify_valid;
     logic [7:0] irq_notify_vec;
-
-    // =========================================================================
-    // CPU Throttle
-    // =========================================================================
-    wire throttle_hold;
-    cpu_throttle #(
-        .CLOCK_RATE_MHZ(CLOCK_RATE_MHZ)
-    ) u_throttle (
-        .clk           (clk),
-        .reset_n       (reset_n),
-        .speed_sel     (cpu_speed_sel),
-        // Do not include m_valid_r: when throttle_hold stalls M->EX, m_valid_r stays high,
-        // which would keep active_cycle asserted forever and prevent debt repayment (#84).
-        .active_cycle  ((ex_state != EX_IDLE) && !halted),
-        .hold          (throttle_hold),
-        .release_cycle (),
-        .full_speed    ()
-    );
 
     // =========================================================================
     // Submodule Interconnects
@@ -4249,13 +4229,13 @@ module z486
         endcase
     end
 
-    wire chain_env_ok      = !ex_flush_v_r && !halted && !throttle_hold && !single_step &&
+    wire chain_env_ok      = !ex_flush_v_r && !halted && !single_step &&
                              !EFLAGS[EFL_BIT_TF] && !inhibit_irq && !inhibit_tf && !nmi_pend_now &&
                              !(intr && EFLAGS[EFL_BIT_IF]) && !smc_pending_r && !smc_chain_guard && !smc_meip_guard &&
                              (!ex_pred_taken || br_rel_pred_hit) && !ex_need_cs_flush_r && !branched_this_insn &&
                              !(trap_armed && !inhibit_tf) && !dbg_data_trap_hit;
     wire idle_env_ok       = (ex_state == EX_IDLE) && !ex_flush_v_r && !halted &&
-                             !throttle_hold && !(single_step && dbg_first_done) && !boundary_int;
+                             !(single_step && dbg_first_done) && !boundary_int;
     wire e_can_chain_m     = chain_ret_fire && ex_uop.uop_end && chain_env_ok &&
                              !cur_blocks_chain;
     wire ex_can_chain_d2   = e_can_chain_m;
@@ -4276,7 +4256,7 @@ module z486
                               (d2_vipt_ready && (ex_state == EX_RUN) && !e_vipt_ok &&
                                cur_is_only_st && !cur_is_latch_wb && !ex_has_sec_wr_r) ||
                               ((e_sec_wait_final || e_pri_sec_final) && (!iq_uses_vipt || d2_vipt_ready))) &&
-                             !ex_flush_v_r && !halted && !throttle_hold && !boundary_int &&
+                             !ex_flush_v_r && !halted && !boundary_int &&
                              !smc_pending_r && !smc_chain_guard;
     wire ag_chain_e_ok     = !use_ms_cand_r && !iq_any_fault && !dr7_any_en_now &&
                              !single_step && !EFLAGS[EFL_BIT_TF] && !iq_agi_hazard;
@@ -4451,7 +4431,7 @@ module z486
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             for (int i = 0; i < 8; i++) gpr[i] <= 32'd0;
-            gpr[2]         <= 32'h0000_0303;
+            gpr[2]         <= 32'h0000_0420;   // Intel486 family (DH = 04), model 2 (486SX class), stepping 0
             pwh0_r         <= 24'd0;
             pwh1_r         <= 24'd0;
             lw0_r          <= 32'd0;
@@ -4957,7 +4937,7 @@ module z486
                         bp_chk_done_r <= 1'b0;
                     end else if (ag_to_e_fire) begin
                         bp_chk_done_r <= 1'b0;
-                    end else if (!ex_flush_v_r && !halted && !throttle_hold &&
+                    end else if (!ex_flush_v_r && !halted &&
                                  !(single_step && dbg_first_done) && !boundary_int &&
                                  !m_valid_r && iq_valid && bp_chk_req && !bp_chk_done_r) begin
                         bp_chk_lin_r  <= segs[ZSEG_CS].base + iq_macro_eip;
@@ -6433,7 +6413,7 @@ module z486
                                          CR0[31], pe, cpl};
                     5'h14: hw_dbg_mux = {ex_mar.opcode, d2_mar.opcode, 5'd0, cur_uip};
                     5'h15: hw_dbg_mux = {12'd0, ex_state, ibuf_count,
-                                         d2_valid, d2_ready, throttle_hold, rep_active,
+                                         d2_valid, d2_ready, 1'b0, rep_active,
                                          i_issue, i_first, eu2_busy, x87_busy, pm_busy, 1'b0};
                     5'h16: hw_dbg_mux = {16'd0, dcache_wr_ready, dcache_vipt_probe_ready, fast_store_valid,
                                          e_vipt_ok, mmu_auth_req, mmu_auth_done, mmu_auth_fault,

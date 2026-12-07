@@ -30,7 +30,7 @@ VERILATOR_EXE = Path(os.environ.get(
     "Z486_TESTBENCH", SCRIPT_DIR / "obj_dir/Vtb_protected_mode"
 ))
 
-# Throttle selector -> CPU clock-edge rate in kHz, mirroring cpu_throttle.sv's
+# Throttle selector -> CPU clock-edge rate in kHz, mirroring tests/cpu_ce_gen.sv's
 # rate_khz() (the bench prints the RTL's value at start-up and
 # test_throttle_rate.py checks this table against it).  The testbench's clk is
 # 85 MHz for this purpose (TB_CLOCK_KHZ).  A throttled run is the same program

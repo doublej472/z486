@@ -31,7 +31,6 @@ set_global_assignment -name VERILOG_MACRO "Z486_ALTERA=1"
 set_global_assignment -name SEARCH_PATH $cpu_dir
 set_global_assignment -name SEARCH_PATH [file join $cpu_dir x87]
 set_parameter -name ENABLE_X87 $enable_x87
-set_parameter -name CLOCK_RATE_MHZ $cpu_mhz
 
 set manifest [file join $cpu_dir boards common rtl_sources.f]
 set manifest_file [open $manifest r]
@@ -78,7 +77,7 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to clk
 foreach port {
     reset_n addr[*] be[*] burstcount[*] din[*] dout[*] valid ready write io
     resp_valid intr nmi inta snoop_addr[*] snoop_valid a20_enable
-    cpu_speed_sel[*] single_step dbg_CS[*] dbg_EIP[*] dbg_CS_base[*]
+    single_step dbg_CS[*] dbg_EIP[*] dbg_CS_base[*]
     dbg_pe dbg_vm dbg_x87_state[*] triple_fault_reset
 } {
     set_instance_assignment -name VIRTUAL_PIN ON -to $port

@@ -95,7 +95,9 @@ module tb_dhrystone;
         .snoop_addr(32'h0),
         .snoop_valid(1'b0),
         .a20_enable(1'b1),
+`ifndef Z486_CURRENT_CORE
         .cpu_speed_sel(cpu_speed_sel),
+`endif
         .fast_off_req(1'b0),
         .cache_off_req(1'b0),
         .x87_off_req(1'b0),
