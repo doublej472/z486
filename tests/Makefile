@@ -439,7 +439,7 @@ test-reset-sweep: obj_dir_reset_sweep/Vtb_reset_sweep
 # (L1 READ FAIL addr=00000040), before any change here.
 .PHONY: test-release
 test-release:
-	$(MAKE) -j1 test-l1-icache test-memory-order test-reset-dtr test-reset-sweep
+	$(MAKE) -j1 test-l1-icache test-memory-order test-reset-dtr test-reset-sweep test-cache-flush
 	$(MAKE) -j1 obj_dir/Vtb_protected_mode
 	./test_protected_mode.py --strict
 	$(MAKE) -j1 test-protected-throttled test-throttle-rate test-throttle-invariance
@@ -495,3 +495,16 @@ test-pc98-map-bus: obj_dir/Vtb_pc98_map
 		&& grep -q "PC98 MAP TEST PASS" obj_dir/z486_pc98_map_wait.out \
 		|| (tail -n 30 obj_dir/z486_pc98_map_wait.out; exit 1)
 	@echo "PC-98 map port bench: PASS (immediate and delayed write accept)"
+
+# Whole-L1 flush controller at the memory.sv boundary: the platform and
+# instruction request paths, done, a fill in flight, and the invalidation.
+TB_CACHE_FLUSH_SRCS := tb_cache_flush.sv
+obj_dir/Vtb_cache_flush: $(RTL_SRCS) $(RTL_DEPS) $(TB_CACHE_FLUSH_SRCS)
+	$(VERILATOR) --timing -Wall -Wno-fatal -Wno-UNOPTFLAT -Wno-SYNCASYNCNET \
+		--binary -O3 -j $(JOBS) -I$(Z486_DIR) -I$(X87_DIR) -I$(X87_REF_DIR) \
+		-CFLAGS "-std=c++14 -O3" --top-module tb_cache_flush \
+		$(RTL_SRCS) $(TB_CACHE_FLUSH_SRCS)
+
+.PHONY: test-cache-flush
+test-cache-flush: obj_dir/Vtb_cache_flush
+	./obj_dir/Vtb_cache_flush

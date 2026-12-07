@@ -88,6 +88,12 @@ module memory #(
     input      [31:0]  snoop_addr,
     input              snoop_valid,          // External writer invalidates this line
 
+    // Whole-L1 invalidate: the platform's held request and the INVD/WBINVD one
+    input              cache_flush,
+    input              cache_flush_insn,
+    output             cache_flush_busy,
+    output             cache_flush_done,
+
     // External memory bus
     output     [31:2]  addr,
     output      [3:0]  be,
@@ -228,7 +234,11 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     .snoop_valid(snoop_valid),
     .icache_invalidate_addr(icache_invalidate_addr),
     .icache_invalidate_valid(icache_invalidate_valid),
-    .icache_invalidate_held(icache_invalidate_held)
+    .icache_invalidate_held(icache_invalidate_held),
+    .cache_flush(cache_flush),
+    .cache_flush_insn(cache_flush_insn),
+    .cache_flush_busy(cache_flush_busy),
+    .cache_flush_done(cache_flush_done)
 );
 
 bus_unit #(.ENABLE_X87(ENABLE_X87)) bus_unit_inst (
