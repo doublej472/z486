@@ -546,6 +546,10 @@ module z486_prot_pm (
     logic [31:0] tsw_save_val_c;
     wire  [3:0]  pseq_fslot_c = ((pseq_mode_r == PSEQ_IDT_VM)   ? 4'd0 :
                                  (pseq_mode_r == PSEQ_IDT_PRIV) ? 4'd4 : 4'd6) + pseq_idx[3:0];
+    // Intel SDM vol. 3, "Error Code Pushes": the Intel486 pushes the error code
+    // as 2 bytes and moves ESP by 4 on a 32-bit stack.
+    wire         pseq_err_slot_c = (pseq_mode_r == PSEQ_TSW_ERR) ||
+                                   ((pseq_mode_r >= PSEQ_IDT_SAME) && (pseq_fslot_c >= 4'd9));
     always_comb begin
         logic [3:0] s_m2, s_m3, s_m10, s_m11;
         s_m2  = 4'(tsw_step - 5'd2);
@@ -1344,7 +1348,7 @@ module z486_prot_pm (
                             end
                         endcase
                         pseq_sp      <= pseq_nsp_c;
-                        issue_pm_mem(AUTH_WR, pseq_sup, 1'b1, 3'd0, {1'b0, pseq_wbytes});
+                        issue_pm_mem(AUTH_WR, pseq_sup, 1'b1, 3'd0, pseq_err_slot_c ? 4'd2 : {1'b0, pseq_wbytes});
                         pm_mem_stack <= 1'b1;
                         pm_wdata32_r <= wval;
                         pstate       <= PS_SUB_PUSH_WAIT;
