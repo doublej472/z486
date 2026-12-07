@@ -192,7 +192,7 @@ module z486_eu3_x87 #(
 
         if (pre_chk_req) begin
             if (eff_off) begin
-                if (cr0[2]) begin // CR0.EM
+                if (cr0[2] || cr0[3]) begin // CR0.EM || CR0.TS (i486 PRM 9.9.7)
                     pre_chk_fault = 1'b1;
                     pre_chk_vec   = 8'd7;
                 end else begin
@@ -525,7 +525,7 @@ module z486_eu3_x87 #(
                                     fault_vec   <= 8'd7;
                                 end
                                 done <= 1'b1;
-                            end else if (cr0[2]) begin // EM
+                            end else if (cr0[2] || cr0[3]) begin // EM || TS (i486 PRM 9.9.7)
                                 fault_valid <= 1'b1;
                                 fault_vec   <= 8'd7;
                                 done        <= 1'b1;
