@@ -3550,7 +3550,7 @@ module z486
         end
     end
 
-    wire boundary_nmi = !single_step && nmi_pend_now && !nmi_blocked;
+    wire boundary_nmi = !single_step && nmi_pend_now && !nmi_blocked && !inhibit_tf;
     wire boundary_irq = !single_step && intr && EFLAGS[EFL_BIT_IF] && !inhibit_irq;
     wire boundary_int = boundary_nmi || boundary_irq;
 
