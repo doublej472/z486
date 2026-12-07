@@ -5772,7 +5772,7 @@ module z486
                     e_leg_probed_r <= 1'b0;
                     if (iq_bp_fault) begin
                         DR6      <= DR6 | {28'd0, iq_bp_hit_m};
-                        EFLAGS   <= eflags_arch | (32'd1 << EFL_BIT_RF);
+                        EFLAGS   <= eflags_arch;
                         fres_v_r <= 1'b0;
                     end
                     if (iq_fault_cr2_we) CR2 <= iq_fault_cr2_val;
