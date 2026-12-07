@@ -212,6 +212,34 @@
 @inst mov_gv_ev_mem op=8B modrm=mem
     @REG := MOV.OPSZ([EA])
 
+; UMOV (0F 10-13): the 386/486 MOV aliases.  R. Collins, "Undocumented OpCodes:
+; UMOV": "If UMOV is executed by a user program, it will appear it is a alias
+; for MOV"; a real Am486DX4 raises no #UD and its register form moves
+; (PC-9821 Xe10 CPUSUITE triage, tri_umov).
+@inst umov_eb_gb_reg op=0F10 modrm=reg
+    @RM := MOV.8(@REG)
+
+@inst umov_eb_gb_mem op=0F10 modrm=mem
+    [EA] := MOV.8(@REG)
+
+@inst umov_ev_gv_reg op=0F11 modrm=reg
+    @RM := MOV.OPSZ(@REG)
+
+@inst umov_ev_gv_mem op=0F11 modrm=mem
+    [EA] := MOV.OPSZ(@REG)
+
+@inst umov_gb_eb_reg op=0F12 modrm=reg
+    @REG := MOV.8(@RM)
+
+@inst umov_gb_eb_mem op=0F12 modrm=mem
+    @REG := MOV.8([EA])
+
+@inst umov_gv_ev_reg op=0F13 modrm=reg
+    @REG := MOV.OPSZ(@RM)
+
+@inst umov_gv_ev_mem op=0F13 modrm=mem
+    @REG := MOV.OPSZ([EA])
+
 @inst lea_gv_m op=8D modrm=mem
     [D2] @REG := LEA.OPSZ()
 
