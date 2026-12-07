@@ -2401,8 +2401,12 @@ module z486_prot_pm (
                     logic        conf;
                     rpl  = sub_sel[1:0];
                     conf = cur_desc.tp[2];
-                    if (!cur_desc.s || !cur_desc.tp[3] || (conf ? (cur_desc.dpl > rpl) : (cur_desc.dpl != rpl)) || !cur_desc.p) begin
+                    // i486 PRM Table 7-1: a not-present segment of the new task raises
+                    // #NP (code, data) or #SS (stack) with its selector, not #TS.
+                    if (!cur_desc.s || !cur_desc.tp[3] || (conf ? (cur_desc.dpl > rpl) : (cur_desc.dpl != rpl))) begin
                         latch_fault(8'd10, 1'b1, sub_sel & 16'hFFFC);
+                    end else if (!cur_desc.p) begin
+                        latch_fault(8'd11, 1'b1, sub_sel & 16'hFFFC);
                     end else begin
                         wb_cpl_we <= 1'b1;
                         wb_cpl    <= rpl;
@@ -2422,8 +2426,10 @@ module z486_prot_pm (
                 end
 
                 PS_TSW_SS_CHK: begin
-                    if (!cur_desc.s || cur_desc.tp[3] || !cur_desc.tp[1] || (cur_desc.dpl != cpl_eff) || !cur_desc.p) begin
+                    if (!cur_desc.s || cur_desc.tp[3] || !cur_desc.tp[1] || (cur_desc.dpl != cpl_eff)) begin
                         latch_fault(8'd10, 1'b1, sub_sel & 16'hFFFC);
+                    end else if (!cur_desc.p) begin
+                        latch_fault(8'd12, 1'b1, sub_sel & 16'hFFFC);
                     end else begin
                         emit_wb_seg(ZSEG_SS, WSM_CUR_CS, sub_sel);
                         tsw_dseg_k <= 3'd0;
@@ -2468,9 +2474,10 @@ module z486_prot_pm (
                     dc  = cur_desc.tp[3];
                     dcf = dc && cur_desc.tp[2];
                     if (!cur_desc.s || (dc && !cur_desc.tp[1]) ||
-                        (!dcf && ((cur_desc.dpl < cpl_eff) || (cur_desc.dpl < sub_sel[1:0]))) ||
-                        !cur_desc.p) begin
+                        (!dcf && ((cur_desc.dpl < cpl_eff) || (cur_desc.dpl < sub_sel[1:0])))) begin
                         latch_fault(8'd10, 1'b1, sub_sel & 16'hFFFC);
+                    end else if (!cur_desc.p) begin
+                        latch_fault(8'd11, 1'b1, sub_sel & 16'hFFFC);
                     end else begin
                         emit_wb_seg(sidx, WSM_CUR_CS, sub_sel);
                         call_mark_acc(cur_dlin, cur_dhi_mid_r[7:0], 8'h01, PS_TSW_DSEG_ACC);
