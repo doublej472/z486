@@ -202,6 +202,7 @@ module z486
 
     reg [31:0] macro_eip;
     reg [31:0] esp0, esi0, edi0, ecx0;
+    reg [11:0] efl0;
     reg        rep_active;
     reg        trap_armed;
     reg        branched_this_insn;
@@ -4513,6 +4514,7 @@ module z486
             esi0               <= 32'd0;
             edi0               <= 32'd0;
             ecx0               <= 32'd0;
+            efl0               <= 12'd0;
             rep_active         <= 1'b0;
             trap_armed         <= 1'b0;
             branched_this_insn <= 1'b0;
@@ -4876,6 +4878,13 @@ module z486
                 if (pm_wb_eip_we)  EIP    <= pm_wb_eip;
                 if (pm_wb_efl_we) begin
                     EFLAGS   <= pm_wb_efl;
+                    fres_v_r <= 1'b0;
+                end
+                // Intel SDM vol. 2 REP: a fault in a REPE/REPNE CMPS/SCAS restores
+                // the EFLAGS of the instruction's start (Xe10 CPUSUITE tri_rep_flags).
+                else if (pm_wb_rollback_ptrs && rep_active && (ex_mar.opcode[7:4] == 4'hA) &&
+                         (ex_mar.opcode[2:1] == 2'b11)) begin
+                    EFLAGS   <= (eflags_arch & ~32'h0000_08D5) | ({20'd0, efl0} & 32'h0000_08D5);
                     fres_v_r <= 1'b0;
                 end
                 if (pm_wb_cr0_ts)  CR0[3] <= 1'b1;
@@ -5770,6 +5779,7 @@ module z486
                 esi0               <= gm[6];
                 edi0               <= gm[7];
                 ecx0               <= gm[1];
+                efl0               <= eflags_arch[11:0];
                 trap_armed         <= EFLAGS[EFL_BIT_TF];
                 inhibit_irq        <= 1'b0;
                 inhibit_tf         <= 1'b0;
