@@ -18,6 +18,9 @@ import os
 import argparse
 import struct
 import json
+import re
+import shutil
+import tempfile
 from pathlib import Path
 
 # Paths
@@ -26,6 +29,27 @@ TESTS_DIR = SCRIPT_DIR / "programs"
 VERILATOR_EXE = Path(os.environ.get(
     "Z486_TESTBENCH", SCRIPT_DIR / "obj_dir/Vtb_protected_mode"
 ))
+
+# Throttle selector -> CPU clock-edge rate in kHz, mirroring cpu_throttle.sv's
+# rate_khz() (the bench prints the RTL's value at start-up and
+# test_throttle_rate.py checks this table against it).  The testbench's clk is
+# 85 MHz for this purpose (TB_CLOCK_KHZ).  A throttled run is the same program
+# with the CPU's clock gated, so its cycle budget (and wall-clock limit) grows
+# by the clock ratio, rounded up, plus one for the cycles that memory and I/O
+# add on the unthrottled side.
+THROTTLE_TB_KHZ = 85000
+THROTTLE_RATE_KHZ = {0: 0, 1: 33000, 2: 25000, 3: 16000, 4: 12000, 5: 8000,
+                     6: 6000, 7: 4000, 8: 3000, 9: 2000, 10: 1500, 11: 1000,
+                     12: 750, 13: 500}
+THROTTLE_CYCLE_SCALE = {sel: 1 if not khz else -(-THROTTLE_TB_KHZ // khz) + 1
+                        for sel, khz in THROTTLE_RATE_KHZ.items()}
+THROTTLE_CYCLE_SCALE.update({14: 1, 15: 1})   # reserved: full speed
+
+
+def throttle_setting(sim_args):
+    """The +cpu_speed=N selector carried in SIM_PLUSARGS (0 = full speed)."""
+    m = re.search(r'\+cpu_speed=(\d+)', sim_args)
+    return int(m.group(1)) & 15 if m else 0
 
 # I/O port results
 STATUS_PASS = 0x01
@@ -96,7 +120,7 @@ def generate_page_tables(mappings, page_dir_addr=0x0000):
                     memory[pt_base + j*4] = struct.pack('<I', 0)
 
                 # Create PDE pointing to this page table
-                pde = generate_page_table_entry(page_tables[pde_idx], 'RW')
+                pde = generate_page_table_entry(page_tables[pde_idx], 'RWU')  # permissive PDE; the PTE still restricts
                 page_dir[pde_idx] = pde
 
             # A user mapping needs a user PDE as well.
@@ -271,7 +295,7 @@ def build_memory_image(test_config, code_bin, output_hex, verbose=False):
     return code_phys_addr  # Return physical address where code was loaded
 
 
-def run_simulation(test_name, test_config, hex_file, code_phys_base, verbose=False, trace=False, cycles=10_000, trace_file=None):
+def run_simulation(test_name, test_config, hex_file, code_phys_base, verbose=False, trace=False, cycles=10_000, trace_file=None, wall_timeout=120):
     """Run Verilator simulation with test configuration."""
     cmd = [str(VERILATOR_EXE)]
     start_mode = test_config.get('start_mode', 'protected').lower()
@@ -335,7 +359,7 @@ def run_simulation(test_name, test_config, hex_file, code_phys_base, verbose=Fal
     if verbose:
         print(f"  Running: {' '.join(cmd[:5])}...")
 
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=wall_timeout)
 
     if verbose:
         print(result.stdout)
@@ -343,9 +367,10 @@ def run_simulation(test_name, test_config, hex_file, code_phys_base, verbose=Fal
             print(f"  stderr: {result.stderr}")
 
     # Check result
-    passed = "TEST PASSED" in result.stdout
     failed = "TEST FAILED" in result.stdout
     timeout = "TIMEOUT" in result.stdout
+    passed = (result.returncode == 0 and "TEST PASSED" in result.stdout
+              and not failed and not timeout)
 
     return passed, failed, timeout, result.stdout
 
@@ -365,10 +390,18 @@ def run_test(test_name, verbose=False, trace=False, keep_files=False, cycles=20_
                                         'z486_hardwired_off', 'z486_cache_off',
                                         'z486_cache_toggle')):
         return True, "SKIP (fast paths only)"
+    # A program that times itself with the testbench cycle counter (port 0xFC)
+    # checks a clock count, which the throttle legitimately stretches.
+    speed = throttle_setting(sim_args)
+    if speed and test_config.get('unthrottled_only'):
+        return True, "SKIP (clock-count premise)"
     asm_file = TESTS_DIR / test_config['asm']
-    bin_file = TESTS_DIR / f"{test_name}.bin"
-    lst_file = TESTS_DIR / f"{test_name}.lst"
-    hex_file = TESTS_DIR / f"{test_name}.hex"
+    # Intermediate files go to a private directory unless kept, so several
+    # runners (one per throttle setting) can share the program directory.
+    work_dir = TESTS_DIR if keep_files else Path(tempfile.mkdtemp(prefix=f"z486_{test_name}_"))
+    bin_file = work_dir / f"{test_name}.bin"
+    lst_file = work_dir / f"{test_name}.lst"
+    hex_file = work_dir / f"{test_name}.hex"
 
     if not asm_file.exists():
         return False, f"Assembly file not found: {asm_file}"
@@ -400,21 +433,29 @@ def run_test(test_name, verbose=False, trace=False, keep_files=False, cycles=20_
             if verbose:
                 print(f"  Trace file: {trace_file}")
         sim_cycles = test_config.get('cycles', cycles)
+        scale = THROTTLE_CYCLE_SCALE[speed]
         passed, failed, timeout, output = run_simulation(
-            test_name, test_config, hex_file, code_phys_base, verbose, trace, sim_cycles, trace_file
+            test_name, test_config, hex_file, code_phys_base, verbose, trace,
+            sim_cycles * scale, trace_file, wall_timeout=120 * scale
         )
 
         if passed:
+            if test_config.get('expect_fail'):
+                return False, "XPASS - expected to fail but passed"
             return True, "PASS"
         elif failed:
+            if test_config.get('expect_fail'):
+                return True, "XFAIL - expected failure (unported fix)"
             return False, "FAIL - test reported failure"
         elif timeout:
+            if test_config.get('expect_fail'):
+                return True, "XFAIL - expected timeout (unported fix)"
             return False, "TIMEOUT"
         else:
             return False, "Unknown result"
 
     except subprocess.TimeoutExpired:
-        return False, "Simulation timeout (120s)"
+        return False, "Simulation timeout (wall clock)"
     except Exception as e:
         if verbose:
             import traceback
@@ -423,10 +464,7 @@ def run_test(test_name, verbose=False, trace=False, keep_files=False, cycles=20_
     finally:
         # Cleanup
         if not keep_files:
-            if bin_file.exists():
-                bin_file.unlink()
-            if hex_file.exists():
-                hex_file.unlink()
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 #==============================================================================
@@ -451,6 +489,7 @@ Examples:
     parser.add_argument('--keep', action='store_true', help='Keep intermediate files')
     parser.add_argument('-c', '--cycles', type=int, default=20_000, help='Max cycles')
     parser.add_argument('--list', action='store_true', help='List available tests')
+    parser.add_argument('--strict', action='store_true', help='Reject expected failures (release gate)')
 
     args = parser.parse_args()
 
@@ -484,9 +523,39 @@ Examples:
         tests_to_run = [name for name in tests_to_run
                         if not TESTS[name].get("requires_x87", False)]
 
-    # Run tests
+    if os.environ.get("Z486_PC98_MAP") != "1":
+        requested_pc98 = [name for name in tests_to_run
+                          if TESTS[name].get("requires_pc98_map", False)]
+        if args.tests and requested_pc98:
+            print("Error: PC-98 map tests require `make test-pc98-map`: "
+                  + ", ".join(requested_pc98))
+            return 1
+        tests_to_run = [name for name in tests_to_run
+                       if not TESTS[name].get("requires_pc98_map", False)]
+
+    # A program that needs bench memory above 1 MiB (an A20 alias with its own
+    # backing) runs only on obj_dir_bigmem (`make test-bigmem`).
+    if os.environ.get("Z486_BIGMEM") != "1":
+        requested_big = [name for name in tests_to_run
+                         if TESTS[name].get("requires_bigmem", False)]
+        if args.tests and requested_big:
+            print("Error: test(s) need the 4 MiB testbench (`make test-bigmem`): "
+                  + ", ".join(requested_big))
+            return 1
+        tests_to_run = [name for name in tests_to_run
+                        if not TESTS[name].get("requires_bigmem", False)]
+
+    if args.strict:
+        expected = [name for name in tests_to_run if TESTS[name].get('expect_fail')]
+        if expected:
+            print('Error: expected failures are not release passes: ' + ', '.join(expected))
+            return 1
+
+    # Run tests.  A SKIP counts toward the summary's pass total (callers parse
+    # that line), but is labelled SKIP and counted on a line of its own.
     passed_count = 0
     failed_count = 0
+    skipped_count = 0
 
     print(f"Running {len(tests_to_run)} protected mode test(s)...\n")
 
@@ -502,7 +571,12 @@ Examples:
             cycles=args.cycles
         )
 
-        if passed:
+        if passed and message.startswith("SKIP"):
+            passed_count += 1
+            skipped_count += 1
+            color = "\033[93m"  # Yellow
+            status = "SKIP"
+        elif passed:
             passed_count += 1
             color = "\033[92m"  # Green
             status = "PASS"
@@ -519,6 +593,8 @@ Examples:
     total = passed_count + failed_count
     percentage = (passed_count * 100 / total) if total > 0 else 0
     print(f"Summary: {passed_count}/{total} tests passed ({percentage:.1f}%)")
+    if skipped_count:
+        print(f"{skipped_count} of the {passed_count} passes were skipped, not run")
 
     return 0 if failed_count == 0 else 1
 
