@@ -3759,7 +3759,7 @@ module z486
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             for (int i = 0; i < 8; i++) gpr[i] <= 32'd0;
-            gpr[2]         <= 32'h0000_0420;   // Intel486 family (DH = 04), model 2 (486SX class), stepping 0
+            gpr[2]         <= 32'h0000_0432;   // PC-9821Xe10 after a CPU reset: edx=00000432 (core docs/probes/KIT2-XE10-RSTDTR.TXT:2)
             EIP            <= 32'h0000_FFF0;
             EFLAGS         <= EFL_FIXED;
             CR0            <= 32'h0000_0010;
