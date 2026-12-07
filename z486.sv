@@ -4089,10 +4089,7 @@ module z486
                         i_issue            <= 1'b1;
 
                         if (iq_any_fault) begin
-                            if (iq_bp_fault) begin
-                                DR6                <= DR6 | {28'd0, iq_bp_hit_m};
-                                EFLAGS[EFL_BIT_RF] <= 1'b1;
-                            end
+                            if (iq_bp_fault) DR6 <= DR6 | {28'd0, iq_bp_hit_m};
                             if (iq_fault_cr2_we) CR2 <= iq_fault_cr2_val;
                             start_fault_task(iq_fault_vec, iq_fault_herr, iq_fault_err);
                         end else begin
