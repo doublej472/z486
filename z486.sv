@@ -1510,7 +1510,7 @@ module z486
                     efl_o[EFL_BIT_PF] = ~(^r8);
                     efl_o[EFL_BIT_AF] = lo_adj;
                     efl_o[EFL_BIT_CF] = hi_adj || lo_c;
-                    efl_o[EFL_BIT_OF] = 1'b0;
+                    efl_o[EFL_BIT_OF] = (~(al[7] ^ adj8[7])) & (al[7] ^ r8[7]);
                     res_o             = {24'd0, r8};
                 end
                 BCD_DAS: begin
@@ -1524,7 +1524,7 @@ module z486
                     efl_o[EFL_BIT_PF] = ~(^r8);
                     efl_o[EFL_BIT_AF] = lo_adj;
                     efl_o[EFL_BIT_CF] = hi_adj || lo_c;
-                    efl_o[EFL_BIT_OF] = 1'b0;
+                    efl_o[EFL_BIT_OF] = (al[7] ^ adj8[7]) & (al[7] ^ r8[7]);
                     res_o             = {24'd0, r8};
                 end
                 BCD_AAA: begin
