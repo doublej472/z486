@@ -521,7 +521,8 @@ module z486_prot_pm (
     wire        cur_lim_viol_osz_c = ((osz32_r ? cg_off_r : {16'd0, cg_off_r[15:0]}) > cur_desc_lim_c);
     wire        cd_lim_viol_32_c   = (cg_off_r > cd_save_lim_c);
     wire        cd_lim_viol_osz_c  = ((osz32_r ? cg_off_r : {16'd0, cg_off_r[15:0]}) > cd_save_lim_c);
-    wire        cd_lim_viol_tss_c  = ((cd_save_r.tp[3] ? 32'h0000_0066 : 32'h0000_002A) > cd_save_lim_c);
+    // i486 PRM 9.9.10 Table 9-5: a TSS limit below 67h (2Bh for a 286 TSS) is #TS(TSS).
+    wire        cd_lim_viol_tss_c  = ((cd_save_r.tp[3] ? 32'h0000_0067 : 32'h0000_002B) > cd_save_lim_c);
 
     // Single shared GDT / LDT descriptor bounds & linear address unit (decoupled from pstate -> lim_seg_mux!)
     wire [15:0] lk_sel  = (pstate == PS_UOP_START) ? ua_r[15:0] : sub_sel;
