@@ -4539,8 +4539,8 @@ module z486
                             SYS_MOV_TO_DR: begin
                                 case (cidx_c)
                                     3'd0, 3'd1, 3'd2, 3'd3: DR03[cidx_c[1:0]] <= cur_src_a;
-                                    3'd4, 3'd6:             DR6               <= cur_src_a;
-                                    default:                DR7               <= cur_src_a;
+                                    3'd4, 3'd6:             DR6               <= (cur_src_a & 32'h0000_F00F) | 32'hFFFF_0FF0;
+                                    default:                DR7               <= (cur_src_a & 32'hFFFF_23FF) | 32'h0000_0400;
                                 endcase
                             end
                             SYS_LMSW: begin
