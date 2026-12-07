@@ -2011,7 +2011,8 @@ module z486_prot_pm (
                 PS_VEC_RM_FIN: begin
                     set_wb_gpr(3'd4, pseq_sp);
                     wb_eflags_we <= 1'b1;
-                    wb_eflags    <= eflags_in & ~((32'd1 << EFL_BIT_IF) | (32'd1 << EFL_BIT_TF) | (32'd1 << EFL_BIT_RF));
+                    wb_eflags    <= eflags_in & ~((32'd1 << EFL_BIT_IF) | (32'd1 << EFL_BIT_TF) | (32'd1 << EFL_BIT_RF) |
+                                                 (32'd1 << EFL_BIT_AC));
                     emit_wb_seg(ZSEG_CS, WSM_RM, cg_sel_r);
                     wb_eip_we    <= 1'b1;
                     wb_eip       <= cg_off_r;
