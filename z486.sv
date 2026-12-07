@@ -685,6 +685,7 @@ module z486
         .auth_kind                         (mmu_auth_kind),
         .auth_supervisor                   (mmu_auth_sup),
         .auth_seg_linear                   (mmu_auth_seg_lin),
+        .auth_stack_push                   ((ex_state == EX_PM_WAIT) && pm_mem_stack),
         .auth_seg                          (mmu_auth_seg),
         .auth_off                          (mmu_auth_off),
         .auth_bytes                        (mmu_auth_bytes),
@@ -883,7 +884,7 @@ module z486
     wire               pm_wb_tmpa_we, pm_wb_t4_we, pm_wb_prot_we, pm_wb_palt, pm_wb_palt2;
     wire  [31:0]       pm_wb_tmpa, pm_wb_t4;
 
-    wire               pm_mem_req, pm_mem_sup, pm_mem_lin;
+    wire               pm_mem_req, pm_mem_sup, pm_mem_lin, pm_mem_stack;
     z486_auth_kind_t  pm_mem_kind;
     wire  [2:0]        pm_mem_seg;
     wire  [31:0]       pm_mem_off;
@@ -974,6 +975,7 @@ module z486
         .pm_mem_kind      (pm_mem_kind),
         .pm_mem_sup       (pm_mem_sup),
         .pm_mem_linear    (pm_mem_lin),
+        .pm_mem_stack     (pm_mem_stack),
         .pm_mem_seg       (pm_mem_seg),
         .pm_mem_off       (pm_mem_off),
         .pm_mem_bytes     (pm_mem_bytes),
@@ -3679,6 +3681,7 @@ module z486
             ex_state         <= EX_PM_WAIT;
             exc_notify_valid <= 1'b1;
             exc_notify_vec   <= vec;
+            dbg_dclr_r       <= 1'b1;
             dpi_uop_faulted  <= 1'b1;
             dpi_uop_fvec     <= vec;
         end
@@ -3699,6 +3702,7 @@ module z486
             ex_state         <= EX_PM_WAIT;
             exc_notify_valid <= 1'b1;
             exc_notify_vec   <= vec;
+            dbg_dclr_r       <= 1'b1;
             dpi_uop_faulted  <= 1'b1;
             dpi_uop_fvec     <= vec;
         end
@@ -4365,7 +4369,19 @@ module z486
                         logic [31:0] pm_eip_now, pm_efl_now;
                         pm_eip_now = pm_wb_eip_we ? pm_wb_eip : EIP;
                         pm_efl_now = pm_wb_efl_we ? pm_wb_efl : EFLAGS;
-                        if (pm_wait_mode_r != 2'd0 || pm_faulted) begin
+                        if ((pm_wait_mode_r != 2'd0 || pm_faulted) && dbg_data_trap_hit &&
+                            !pm_halted_set && !pm_triple_fault) begin
+                            // A data breakpoint hit by the delivery's own frame push: #DB before the
+                            // handler's first instruction (i486 PRM 11.3.1.2, 9.4 Table 9-2)
+                            DR6            <= (DR6 & ~32'h0000_000F) | {28'd0, dbg_data_match & dr7_en_bits};
+                            dbg_dclr_r     <= 1'b1;
+                            pm_sexc_r      <= 1'b1;
+                            pm_evec_r      <= 8'd1;
+                            pm_eherr_r     <= 1'b0;
+                            pm_etrap_r     <= 1'b1;
+                            pm_wait_mode_r <= 2'd2;
+                            use_ms_cand_r  <= 1'b0;
+                        end else if (pm_wait_mode_r != 2'd0 || pm_faulted) begin
                             ex_flush_v_r   <= 1'b1;
                             ex_flush_eip_r <= pm_eip_now;
                             ex_flush_wd_r  <= smc_active_now;

@@ -102,6 +102,7 @@ module z486_prot_pm (
     output z486_auth_kind_t  pm_mem_kind,
     output logic              pm_mem_sup,
     output logic              pm_mem_linear,
+    output logic              pm_mem_stack,
     output logic [2:0]        pm_mem_seg,
     output logic [31:0]       pm_mem_off,
     output logic [3:0]        pm_mem_bytes,
@@ -696,6 +697,7 @@ module z486_prot_pm (
             pm_mem_kind   <= k;
             pm_mem_sup    <= sup;
             pm_mem_linear <= lin;
+            pm_mem_stack  <= 1'b0;
             pm_mem_seg    <= seg;
             pm_mem_off    <= pm_eff_off_c;
             pm_mem_bytes  <= b;
@@ -875,6 +877,7 @@ module z486_prot_pm (
             pm_mem_kind      <= AUTH_RD;
             pm_mem_sup       <= 1'b0;
             pm_mem_linear    <= 1'b0;
+            pm_mem_stack     <= 1'b0;
             pm_mem_seg       <= 3'd0;
             pm_mem_off       <= 32'd0;
             pm_mem_bytes     <= 4'd0;
@@ -1342,6 +1345,7 @@ module z486_prot_pm (
                         endcase
                         pseq_sp      <= pseq_nsp_c;
                         issue_pm_mem(AUTH_WR, pseq_sup, 1'b1, 3'd0, {1'b0, pseq_wbytes});
+                        pm_mem_stack <= 1'b1;
                         pm_wdata32_r <= wval;
                         pstate       <= PS_SUB_PUSH_WAIT;
                     end
