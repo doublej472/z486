@@ -336,6 +336,7 @@ module z486_eu2_sidecar (
     logic        div_signed;
     logic        div_neg_q, div_neg_r;
     logic        div_ovf_pre;
+    logic        div_ripple;
     logic [31:0] div_efl_lat;
 
     // Single non-restoring step (matches `z486 1.x/mul_div.sv` & `apply_386_div_flags`)
@@ -456,6 +457,7 @@ module z486_eu2_sidecar (
             div_neg_q     <= 1'b0;
             div_neg_r     <= 1'b0;
             div_ovf_pre   <= 1'b0;
+            div_ripple    <= 1'b0;
             div_efl_lat   <= 32'd2;
         end else begin
             done_r      <= 1'b0;
@@ -495,7 +497,8 @@ module z486_eu2_sidecar (
                 S_DIV_INIT: begin
                     logic        neg_dvd, neg_dvs;
                     logic [63:0] raw64, u_dvd;
-                    logic [31:0] raw_dvs, u_dvs, u_lo, u_hi;
+                    logic [31:0] raw_dvs, u_dvs, u_lo, u_hi, top;
+                    logic        ripple;
 
                     if (sz_r == 2'd0) begin
                         neg_dvd       = div_signed && a_r[15];
@@ -528,10 +531,21 @@ module z486_eu2_sidecar (
                         u_hi  = u_dvd[63:32];
                     end
 
+                    // US 5,689,721: the 386/486 non-restoring divider misses
+                    // the signed overflow |dividend| = 2^(2n-2) + 2^(n-1)*|divisor| + r
+                    // (signs differ, |divisor| != 2^(n-1)); it completes with the
+                    // quotient 2^(n-1) of |dividend| - 2^(2n-2).  A real Am486DX4
+                    // does so at r8/r16/r32 (PC-9821 Xe10 CPUSUITE captures).
+                    top    = (sz_r == 2'd0) ? 32'h0000_0040 : (sz_r == 2'd1) ? 32'h0000_4000 : 32'h4000_0000;
+                    ripple = div_signed && (neg_dvd ^ neg_dvs) && ((u_hi & ~(top - 32'd1)) == top) &&
+                             (u_dvs != (top << 1));
+                    if (ripple) u_hi = u_hi & ~top;
+
                     div_q        <= u_lo;
                     div_r        <= u_hi;
                     div_d        <= u_dvs;
-                    div_ovf_pre  <= (u_dvs == 32'd0) || (div_signed ? (u_hi > u_dvs) : (u_hi >= u_dvs));
+                    div_ripple   <= ripple;
+                    div_ovf_pre  <= (u_dvs == 32'd0) || ((div_signed && !ripple) ? (u_hi > u_dvs) : (u_hi >= u_dvs));
                     div_neg_q    <= neg_dvd ^ neg_dvs;
                     div_neg_r    <= neg_dvd;
                     div_r_nonneg <= 1'b1;
@@ -639,7 +653,8 @@ module z486_eu2_sidecar (
                         uq_msb    = (sz_r == 2'd0) ? uq[7] : (sz_r == 2'd1) ? uq[15] : uq[31];
                         uq_low_nz = (sz_r == 2'd0) ? (uq[6:0]  != 7'd0)  :
                                     (sz_r == 2'd1) ? (uq[14:0] != 15'd0) : (uq[30:0] != 31'd0);
-                        ovf       = div_ovf_pre || (div_neg_q ? (uq_msb && uq_low_nz) : uq_msb);
+                        ovf       = div_ovf_pre || (div_ripple ? (uq != ((wmask >> 1) + 32'd1) || (div_neg_r && ur == 32'd0))
+                                                               : (div_neg_q ? (uq_msb && uq_low_nz) : uq_msb));
                         if (ovf) begin
                             div_fault_r <= 1'b1;
                         end else begin
