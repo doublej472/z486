@@ -1824,7 +1824,7 @@ module z486_prot_pm (
                         if (((lsel & 16'hFFFC) == 16'd0) || lsel[2]) begin
                             latch_fault(8'd10, 1'b1, lsel & 16'hFFFC);
                         end else begin
-                            call_read_desc(lsel, 1'b1, 8'd10, PS_IRET_NT_DESC_CHK);
+                            call_read_desc(lsel, 1'b0, 8'd10, PS_IRET_NT_DESC_CHK);
                         end
                     end
                 end
@@ -1837,7 +1837,7 @@ module z486_prot_pm (
                         cdlin_save_r <= cur_dlin;
                         chi_acc_r    <= cur_dhi_mid_r[7:0];
                         tsw_reason   <= 2'd3; // TSW_IRET
-                        tsw_ext      <= 1'b1;
+                        tsw_ext      <= 1'b0;
                         tsw_push_err <= 1'b0;
                         pstate       <= PS_TSW_START;
                     end
@@ -2360,7 +2360,7 @@ module z486_prot_pm (
                     end else if (tsw_n_ldt[2]) begin
                         latch_fault(8'd10, 1'b1, tsw_n_ldt & 16'hFFFC);
                     end else begin
-                        call_read_desc(tsw_n_ldt, 1'b1, 8'd10, PS_TSW_LDT_CHK);
+                        call_read_desc(tsw_n_ldt, tsw_ext, 8'd10, PS_TSW_LDT_CHK);
                     end
                 end
 
@@ -2381,7 +2381,7 @@ module z486_prot_pm (
                         logic [15:0] csel;
                         csel = tsw_n_sel[1];
                         if ((csel & 16'hFFFC) == 16'd0) latch_fault(8'd10, 1'b1, 16'd0);
-                        else call_read_desc(csel, 1'b1, 8'd10, PS_TSW_CS_CHK);
+                        else call_read_desc(csel, tsw_ext, 8'd10, PS_TSW_CS_CHK);
                     end
                 end
 
@@ -2421,7 +2421,7 @@ module z486_prot_pm (
                     if (((ssel & 16'hFFFC) == 16'd0) || (ssel[1:0] != cpl_eff)) begin
                         latch_fault(8'd10, 1'b1, ssel & 16'hFFFC);
                     end else begin
-                        call_read_desc(ssel, 1'b1, 8'd10, PS_TSW_SS_CHK);
+                        call_read_desc(ssel, tsw_ext, 8'd10, PS_TSW_SS_CHK);
                     end
                 end
 
@@ -2457,7 +2457,7 @@ module z486_prot_pm (
                             emit_wb_seg(sidx, WSM_NULL, dsel);
                             tsw_dseg_k <= tsw_dseg_k + 3'd1;
                         end else begin
-                            call_read_desc(dsel, 1'b1, 8'd10, PS_TSW_DSEG_CHK);
+                            call_read_desc(dsel, tsw_ext, 8'd10, PS_TSW_DSEG_CHK);
                         end
                     end
                 end
