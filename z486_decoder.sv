@@ -287,8 +287,10 @@ module z486_decoder (
                 8'h66: cur_osz32 = ~cs_d32;
                 8'h67: cur_asz32 = ~cs_d32;
                 8'hF0: cur_lock  = 1'b1;
-                8'hF2: cur_rep   = 2'd2;
-                8'hF3: cur_rep   = 2'd3;
+                // F3 F2 repeats as REPE, F2 F3 as REPNE on an Am486DX4
+                // (PC-9821 Xe10 CPUEDGE row K-REP-BOTH): the first one counts.
+                8'hF2: if (cur_rep == 2'd0) cur_rep = 2'd2;
+                8'hF3: if (cur_rep == 2'd0) cur_rep = 2'd3;
                 8'h0F: cur_0f    = 1'b1;
                 default: ;
             endcase
