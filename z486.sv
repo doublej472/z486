@@ -170,6 +170,7 @@ module z486
 
     reg [31:0] macro_eip;
     reg [31:0] esp0, esi0, edi0, ecx0;
+    reg [11:0] efl0;
     reg        rep_active;
     reg        trap_armed;
     reg        branched_this_insn;
@@ -3773,6 +3774,7 @@ module z486
             esi0               <= 32'd0;
             edi0               <= 32'd0;
             ecx0               <= 32'd0;
+            efl0               <= 12'd0;
             rep_active         <= 1'b0;
             trap_armed         <= 1'b0;
             branched_this_insn <= 1'b0;
@@ -4014,6 +4016,11 @@ module z486
                 if (pm_wb_cpl_we)  cpl    <= pm_wb_cpl;
                 if (pm_wb_eip_we)  EIP    <= pm_wb_eip;
                 if (pm_wb_efl_we)  EFLAGS <= pm_wb_efl;
+                // Intel SDM vol. 2 REP: a fault in a REPE/REPNE CMPS/SCAS restores
+                // the EFLAGS of the instruction's start (Xe10 CPUSUITE tri_rep_flags).
+                else if (pm_wb_rollback_ptrs && rep_active && (ex_mar.opcode[7:4] == 4'hA) &&
+                         (ex_mar.opcode[2:1] == 2'b11))
+                    EFLAGS <= (EFLAGS & ~32'h0000_08D5) | ({20'd0, efl0} & 32'h0000_08D5);
                 if (pm_wb_cr0_ts)  CR0[3] <= 1'b1;
                 if (pm_wb_cr3_we)  CR3    <= pm_wb_cr3;
                 if (pm_wb_dr6_we)  DR6    <= DR6 | 32'h0000_8000;
@@ -4079,6 +4086,7 @@ module z486
                         esi0               <= gpr[6];
                         edi0               <= gpr[7];
                         ecx0               <= gpr[1];
+                        efl0               <= EFLAGS[11:0];
                         trap_armed         <= EFLAGS[EFL_BIT_TF];
                         inhibit_irq        <= 1'b0;
                         inhibit_tf         <= 1'b0;
@@ -4140,6 +4148,7 @@ module z486
                         esi0 <= gpr[6];
                         edi0 <= gpr[7];
                         ecx0 <= gpr[1];
+                        efl0 <= EFLAGS[11:0];
                     end
                     ex_vipt_launched <= 1'b0;
                     ex_vipt_match_r  <= d2_vipt_preread;
@@ -4157,6 +4166,7 @@ module z486
                         esi0         <= gpr[6];
                         edi0         <= gpr[7];
                         ecx0         <= gpr[1];
+                        efl0         <= EFLAGS[11:0];
                     end
 
                     if (x87_need_pre && x87_pre_noop_skip) begin
