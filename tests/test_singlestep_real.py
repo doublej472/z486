@@ -218,6 +218,10 @@ def apply_mask(value, mask):
     return value & mask
 
 
+# The arithmetic flags a CMPS/SCAS writes: OF SF ZF AF PF CF.
+REP_CMPS_FLAGS = 0x08D5
+
+
 def decode_opcode_and_width(nbytes, init_regs):
     """Return the opcode position and effective operand width."""
     prefixes = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
@@ -274,7 +278,139 @@ def get_shxd_count_width(nbytes, init_regs):
     return count, width
 
 
-def run_test(test, global_mask, cpu_mode='486', notrace=False):
+def undefined_flags_mask(nbytes, init_regs, shxd_count):
+    """AND-mask of the EFLAGS bits the instruction leaves defined.
+
+    MUL/IMUL: SF/ZF/AF/PF undefined.  BT/BTS/BTR/BTC: only CF defined.
+    BSF/BSR: only ZF defined.  SHLD/SHRD: AF undefined, OF undefined for a
+    count other than 1.  Shifts/rotates: OF undefined for a count above 1, and
+    for SHL/SHR/SAL/SAR CF is undefined when the count reaches the width.
+    """
+    prefixes = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
+    idx = 0
+    while idx < len(nbytes) and nbytes[idx] in prefixes:
+        idx += 1
+    if idx >= len(nbytes):
+        return 0xFFFFFFFF
+    mask = 0xFFFFFFFF
+    opcode = nbytes[idx]
+    op2 = nbytes[idx + 1] if idx + 1 < len(nbytes) else None
+    modrm_reg = (op2 >> 3) & 7 if op2 is not None else None
+
+    if opcode == 0x0F and op2 == 0xAF:
+        mask &= 0xFFFFFF2B  # IMUL r,r/m
+    elif opcode in (0x69, 0x6B):
+        mask &= 0xFFFFFF2B  # IMUL r,r/m,imm
+    elif opcode in (0xF6, 0xF7) and modrm_reg in (4, 5):
+        mask &= 0xFFFFFF2B  # MUL/IMUL r/m
+
+    if opcode == 0x0F and op2 is not None:
+        if op2 in (0xA3, 0xAB, 0xB3, 0xBB):
+            mask &= 0xFFFFF72B  # BT/BTS/BTR/BTC Ev,Gv
+        elif op2 == 0xBA and idx + 2 < len(nbytes) and ((nbytes[idx + 2] >> 3) & 7) >= 4:
+            mask &= 0xFFFFF72B  # BT/BTS/BTR/BTC Ev,Ib
+        elif op2 in (0xBC, 0xBD):
+            mask &= 0xFFFFF76A  # BSF/BSR
+
+    if shxd_count is not None:
+        mask &= 0xFFFFFFEF  # SHLD/SHRD: AF
+        if shxd_count != 1:
+            mask &= 0xFFFFF7FF  # OF
+
+    grp2_count = None
+    if opcode in (0xC0, 0xC1):
+        grp2_count = nbytes[-1] & 0x1F
+    elif opcode in (0xD0, 0xD1):
+        grp2_count = 1
+    elif opcode in (0xD2, 0xD3):
+        grp2_count = init_regs.get('ecx', 0) & 0x1F
+    if grp2_count is not None and modrm_reg is not None:
+        if opcode in (0xC0, 0xD0, 0xD2):
+            width = 8
+        else:
+            has_66 = 0x66 in nbytes[:idx]
+            if init_regs.get('d', 0):
+                width = 16 if has_66 else 32
+            else:
+                width = 32 if has_66 else 16
+        if grp2_count > 1:
+            mask &= 0xFFFFF7FF  # OF
+        if modrm_reg in (4, 5, 6, 7) and grp2_count >= width:
+            mask &= 0xFFFFFFFE  # CF
+    return mask
+
+
+def expects_stack_fault(init, final_regs):
+    """The capture ends at the #SS (12) or #GP (13) real-mode handler."""
+    ram = dict(init.get('ram', []))
+    final_cs = final_regs.get('cs')
+    final_eip = final_regs.get('eip')
+    for vector in (12, 13):
+        a = vector * 4
+        if all(a + k in ram for k in range(4)):
+            ip = ram[a] | ram[a + 1] << 8
+            cs = ram[a + 2] | ram[a + 3] << 8
+            if final_cs == cs and final_eip == ip + 1:
+                return True
+    return False
+
+
+def is_grp2_sal6(nbytes):
+    """Group-2 /6 (C0/C1/D0-D3 with ModRM reg 6): the reserved SAL encoding.
+
+    The SingleStepTests capture masks every arithmetic flag of these files
+    (C0.6 ... D3.6 global mask fffff72a), as /6 is undocumented, but the 386EX
+    results in them follow SHL exactly (every non-faulting D0.6/D1.6 case ends
+    with OF == CF ^ SF, the SHL rule), and NP2kai's group-2 tables run /6 as
+    SHL (i386c/ia32/inst_table.c insttable_G2Eb[] row 6).  The runner compares
+    them with /4's mask (AF only, the shift's undefined flag) instead.
+    """
+    prefixes = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
+    idx = 0
+    while idx < len(nbytes) and nbytes[idx] in prefixes:
+        idx += 1
+    if idx + 1 >= len(nbytes):
+        return False
+    return (nbytes[idx] in (0xC0, 0xC1, 0xD0, 0xD1, 0xD2, 0xD3) and
+            ((nbytes[idx + 1] >> 3) & 7) == 6)
+
+
+def is_div_fault(nbytes, init_regs, final_regs):
+    """DIV/IDIV (F6/F7 /6,/7) that raised a divide error (CS changed)."""
+    prefixes = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
+    idx = 0
+    while idx < len(nbytes) and nbytes[idx] in prefixes:
+        idx += 1
+    if idx + 1 >= len(nbytes) or nbytes[idx] not in (0xF6, 0xF7):
+        return False
+    if ((nbytes[idx + 1] >> 3) & 7) not in (6, 7):
+        return False
+    init_cs = init_regs.get('cs', 0)
+    return final_regs.get('cs', init_cs) != init_cs
+
+
+# AAM with a zero immediate raises #DE.  The Intel486 PRM documents AAM only
+# as D4 0A ("Real Address Mode Exceptions: None"; Interrupt 0 lists only DIV
+# and IDIV, section 9.9.1), and its flags only as "SF, ZF and PF set according
+# to the result; OF, AF and CF undefined" - a faulting AAM produces no result,
+# so all six status flags are undefined in the EFLAGS it leaves and in the
+# FLAGS image its #DE pushes.  DF, IF, TF and the system flags still compare.
+AAM_FAULT_FLAGS_MASK = 0xFFFFF72A  # clear OF, SF, ZF, AF, PF, CF
+
+
+def is_aam_fault(nbytes, init_regs, final_regs):
+    """AAM imm8=0 (D4 00) that raised a divide error (CS changed)."""
+    prefixes = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
+    idx = 0
+    while idx < len(nbytes) and nbytes[idx] in prefixes:
+        idx += 1
+    if idx + 1 >= len(nbytes) or nbytes[idx] != 0xD4 or nbytes[idx + 1] != 0:
+        return False
+    init_cs = init_regs.get('cs', 0)
+    return final_regs.get('cs', init_cs) != init_cs
+
+
+def run_test(test, global_mask, cpu_mode='486', notrace=False, _repeat=0):
     """
     Run a single test case through the testbench.
 
@@ -287,6 +423,12 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
     Returns:
         tuple: (passed, output)
     """
+    # IDIV r/m8 captures that complete with a quotient below -128 (e.g. 67F6.7
+    # idx 375: AX=741Eh / CL=98h -> AX=1E80h, no #DE) are compared as captured:
+    # the 486 shares the 386 divider's missed overflow (a real Am486DX4 completes
+    # the same IDIV with AH=1Eh, CPUSUITE-XE10 idiv_quotient_bounds case 7;
+    # US 5,689,721 names the 386 and 486).
+
     name = test.get('name', '')
     init = test['initial']
     fin = test['final']
@@ -297,9 +439,53 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
     # Calculate expected number of reads (for timeout)
     nbytes = test.get('bytes', [])
     _, opcode, data32 = decode_opcode_and_width(nbytes, init_regs)
-    is_pushfd = cpu_mode == '486' and opcode == 0x9C and data32
+    fin_regs0 = test['final'].get('regs', {})
+    # The instruction itself completed: no exception moved CS.
+    completed = fin_regs0.get('cs', init_regs.get('cs', 0)) == init_regs.get('cs', 0)
+    is_pushfd = (cpu_mode == '486' and opcode == 0x9C and data32 and
+                 completed)
     is_popfd = cpu_mode == '486' and opcode == 0x9D and data32
     is_popad = cpu_mode == '486' and opcode == 0x61 and data32
+    # IN from I/O ports 22h/23h: the capture CPU is a 386EX, whose on-chip
+    # REMAPCFG register occupies those addresses (Intel386 EX User's Manual,
+    # REMAPCFG at 0022H) and answers the read itself.  A 486 has no on-chip
+    # I/O registers; its bus read returns the system's value (the bench
+    # returns FFh).  Those EAX bytes are a property of the capture board.
+    in_port_mask = 0xFFFFFFFF
+    if opcode in (0xE4, 0xE5, 0xEC, 0xED):
+        oi = decode_opcode_and_width(nbytes, init_regs)[0]
+        port = (nbytes[oi + 1] if opcode in (0xE4, 0xE5)
+                else init_regs.get('edx', 0) & 0xFFFF)
+        width = 1 if opcode in (0xE4, 0xEC) else (4 if data32 else 2)
+        for k in range(width):
+            if (port + k) & 0xFFFF in (0x22, 0x23):
+                in_port_mask &= ~(0xFF << (8 * k)) & 0xFFFFFFFF
+
+    # The final state is an interrupt/exception handler entry.
+    delivered = (not completed and opcode is not None and
+                 (is_fault_test(test) or opcode in (0xCC, 0xCD, 0xCE)))
+
+    # A REPE/REPNE CMPS/SCAS that faults on a later element (ECX already
+    # stepped, the frame's IP the instruction's own): the 386EX capture pushes
+    # the last completed compare's flags; the 486 restores the flags from
+    # before the instruction (Intel SDM vol. 2, REP/REPE/REPZ/REPNE/REPNZ:
+    # "When a fault occurs during the execution of a CMPS or SCAS instruction
+    # that is prefixed with REPE or REPNE, the EFLAGS value is restored to the
+    # state prior to the execution of the instruction"; a real Am486DX4 does,
+    # CPUSUITE-XE10-triage tri_rep_flags).  Its arithmetic flags (OF SF ZF AF
+    # PF CF) in EFLAGS and in the pushed FLAGS are the initial ones.
+    rep_cmps_fault_flags = None
+    if cpu_mode == '486' and delivered and opcode in (0xA6, 0xA7, 0xAE, 0xAF):
+        oi = decode_opcode_and_width(nbytes, init_regs)[0]
+        if (any(b in (0xF2, 0xF3) for b in nbytes[:oi]) and
+                fin_regs0.get('ecx', init_regs.get('ecx', 0)) !=
+                init_regs.get('ecx', 0)):
+            rep_cmps_fault_flags = init_regs.get('eflags', 0) & REP_CMPS_FLAGS
+
+    # Real-mode IRETD loads all of EFLAGS from the popped image (Intel486 PRM,
+    # IRET/IRETD Operation: "EFLAGS <- Pop()"), including the 486's AC.
+    is_iretd = (cpu_mode == '486' and opcode == 0xCF and data32 and
+                not (init_regs.get('cr0', 0) & 1))
     reads = 0
     if nbytes:
         reads = (len(nbytes) + 3) // 4  # Round up to 32-bit reads
@@ -330,7 +516,10 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
             if opcode == 0x0F and idx + 1 < len(nbytes):
                 op2 = nbytes[idx + 1]
                 is_stack_pop = op2 in (0xA1, 0xA9)  # POP FS, POP GS
-            if is_stack_pop:
+            # Only a capture that ends in the #SS/#GP handler expects the
+            # fault: a far RET/IRET changes CS on success too, and must be
+            # compared (the captured CS:EIP is the handler entry + 1, the HLT).
+            if is_stack_pop and expects_stack_fault(init, final_regs):
                 if VERBOSE:
                     print(f"Skipping stack pop test (expects segment limit fault)")
                 return True, [], "SKIP: stack pop segment limit fault"
@@ -390,7 +579,12 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
         print("Command:", ' '.join(cmd))
 
     # Run testbench
-    p = sp.run(cmd, cwd=str(TESTS), stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    # The memory image is only needed while the simulator runs; a full
+    # dataset run creates one per test (1.7M), so never leave it behind.
+    try:
+        p = sp.run(cmd, cwd=str(TESTS), stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    finally:
+        os.unlink(memhex)
     out = p.stdout
 
     # Parse results
@@ -424,11 +618,34 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
             if m:
                 flush_addrs.append(int(m.group(1), 16))
 
+    # A return whose target is the RET itself: the capture runs "RET; HLT"
+    # until the HLT, so the 386 executed the RET again from the state the
+    # first one left (C2 idx 1489: ret BC90h pops its own IP 9658h, then pops
+    # C7ABh from the wrapped SP 18D8h and halts there).  The bench reports
+    # after the first instruction, so step the RET again from the core's own
+    # state and compare that.  RET only reads memory, so the initial RAM
+    # still describes it.
+    ret_op = decode_opcode_and_width(nbytes, init_regs)[1] if nbytes else None
+    if (ret_op in (0xC2, 0xC3, 0xCA, 0xCB) and _repeat < 4 and
+            'eip' in result_regs and
+            result_regs['eip'] == init_regs.get('eip', 0) and
+            result_regs.get('cs') == init_regs.get('cs', 0)):
+        regs2 = dict(init_regs)
+        for k in regs2:
+            if k in result_regs and k not in ('cr0', 'cr3', 'dr6', 'dr7'):
+                regs2[k] = result_regs[k]
+        test2 = dict(test, initial=dict(init, regs=regs2))
+        if VERBOSE:
+            print("RET returned to itself: stepping it again")
+        return run_test(test2, global_mask, cpu_mode, notrace, _repeat + 1)
+
     # Determine masks to use
     # Priority: test-specific mask > global mask
     final_mask = fin.get('mask')
     if final_mask is None:
         final_mask = global_mask
+    if final_mask and 'eflags' in final_mask and is_grp2_sal6(nbytes):
+        final_mask = dict(final_mask, eflags=0xFFFFFFEF)
 
     # Check results
     ok = True
@@ -480,6 +697,38 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
         if reg == 'esp' and is_popad:
             expected_val = ((init_regs.get('esp', 0) & 0xFFFF0000) |
                             (expected_val & 0x0000FFFF))
+        # IRETD: AC comes from the EFLAGS dword at SS:SP+8 (SP wraps at 64K).
+        if reg == 'eflags' and is_iretd:
+            init_mem = dict(init.get('ram', []))
+            sp16 = init_regs.get('esp', 0) & 0xFFFF
+            ss_base = init_regs.get('ss', 0) << 4
+            addrs = [(ss_base + ((sp16 + 8 + k) & 0xFFFF)) & 0xFFFFFFFF
+                     for k in range(4)]
+            if all(a in init_mem for a in addrs):
+                popped = sum(init_mem[a] << (8 * k) for k, a in enumerate(addrs))
+                expected_val = (expected_val & ~0x00040000) | (popped & 0x00040000)
+
+        if reg == 'eax' and in_port_mask != 0xFFFFFFFF:
+            expected_val &= in_port_mask
+            got_val &= in_port_mask
+
+        if reg == 'eflags' and rep_cmps_fault_flags is not None:
+            expected_val = ((expected_val & ~REP_CMPS_FLAGS) |
+                            rep_cmps_fault_flags)
+
+        # A real-mode interrupt or exception delivery clears AC with IF and TF
+        # (Intel SDM, INT n/INTO/INT3 Operation, REAL-ADDRESS-MODE: "AC <- 0";
+        # the core's CROM masks EFLAGS to its low word).  The 386 has no AC, so
+        # its bit 18 is not a 486 result.
+        if reg == 'eflags' and cpu_mode == '486' and delivered:
+            expected_val &= ~0x00040000
+
+        # EFLAGS bits 31:19 are reserved on the Intel486 and read as 0
+        # (Intel486 PRM Figure 2-9); the 386 capture reports its own value
+        # there, which a 486 cannot reproduce.  Compare bits 18:0 only.
+        if reg == 'eflags' and cpu_mode == '486':
+            expected_val &= 0x0007FFFF
+            got_val &= 0x0007FFFF
 
         # Apply mask if available
         mask_val = None
@@ -488,158 +737,23 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
             expected_val = apply_mask(expected_val, mask_val)
             got_val = apply_mask(got_val, mask_val)
 
-        # For MUL/IMUL, SF/ZF/AF/PF are undefined - mask them out for eflags comparison
-        # MUL/IMUL opcodes: F6/5, F7/5 (one-op), 0F AF (two-op), 69/6B (three-op)
+        # Flags the instruction leaves undefined (Intel docs) are not compared.
         if reg == 'eflags' and nbytes:
-            is_mul_imul = False
-            # Skip prefixes to find the actual opcode
-            prefixes = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
-            idx = 0
-            while idx < len(nbytes) and nbytes[idx] in prefixes:
-                idx += 1
-            if idx < len(nbytes):
-                opcode = nbytes[idx]
-                if opcode == 0x0F and idx + 1 < len(nbytes) and nbytes[idx + 1] == 0xAF:
-                    is_mul_imul = True  # IMUL r,r/m (two-op)
-                elif opcode in (0x69, 0x6B):
-                    is_mul_imul = True  # IMUL r,r/m,imm (three-op)
-                elif opcode in (0xF6, 0xF7) and idx + 1 < len(nbytes):
-                    modrm = nbytes[idx + 1]
-                    reg_field = (modrm >> 3) & 7
-                    if reg_field in (4, 5):  # MUL=4, IMUL=5
-                        is_mul_imul = True
-            if is_mul_imul:
-                # Mask out SF(7), ZF(6), AF(4), PF(2) - these are undefined
-                undef_mask = 0xFFFFFF2B  # ~(0x80 | 0x40 | 0x10 | 0x04)
+            undef_mask = undefined_flags_mask(nbytes, init_regs, shxd_count)
+            if undef_mask != 0xFFFFFFFF:
                 expected_val = expected_val & undef_mask
                 got_val = got_val & undef_mask
-                if mask_val is None:
-                    mask_val = undef_mask
-                else:
-                    mask_val = mask_val & undef_mask
-
-            # For BT/BTS/BTR/BTC, only CF is defined - mask out OF, SF, ZF, AF, PF
-            # Opcodes: 0F A3 (BT), 0F AB (BTS), 0F B3 (BTR), 0F BB (BTC), 0F BA /4-7 (imm8)
-            is_bit_test = False
-            if idx < len(nbytes) and opcode == 0x0F and idx + 1 < len(nbytes):
-                op2 = nbytes[idx + 1]
-                if op2 in (0xA3, 0xAB, 0xB3, 0xBB):
-                    is_bit_test = True  # BT/BTS/BTR/BTC Ev,Gv
-                elif op2 == 0xBA and idx + 2 < len(nbytes):
-                    modrm = nbytes[idx + 2]
-                    reg_field = (modrm >> 3) & 7
-                    if reg_field in (4, 5, 6, 7):  # BT/BTS/BTR/BTC Ev,Ib
-                        is_bit_test = True
-            if is_bit_test:
-                # Mask out OF(11), SF(7), ZF(6), AF(4), PF(2) - only CF is defined
-                undef_mask = 0xFFFFF72B  # ~(0x800 | 0x80 | 0x40 | 0x10 | 0x04)
-                expected_val = expected_val & undef_mask
-                got_val = got_val & undef_mask
-                if mask_val is None:
-                    mask_val = undef_mask
-                else:
-                    mask_val = mask_val & undef_mask
-
-            # For BSF/BSR, only ZF is defined - mask out CF, OF, SF, AF, PF
-            # Opcodes: 0F BC (BSF), 0F BD (BSR)
-            is_bit_scan = False
-            if idx < len(nbytes) and opcode == 0x0F and idx + 1 < len(nbytes):
-                op2 = nbytes[idx + 1]
-                if op2 in (0xBC, 0xBD):
-                    is_bit_scan = True  # BSF/BSR Gv,Ev
-            if is_bit_scan:
-                # Mask out OF(11), SF(7), CF(0), AF(4), PF(2) - only ZF is defined
-                undef_mask = 0xFFFFF76A  # ~(0x800 | 0x80 | 0x10 | 0x04 | 0x01)
-                expected_val = expected_val & undef_mask
-                got_val = got_val & undef_mask
-                if mask_val is None:
-                    mask_val = undef_mask
-                else:
-                    mask_val = mask_val & undef_mask
+                mask_val = undef_mask if mask_val is None else mask_val & undef_mask
 
             # For DIV/IDIV with divide error, EFLAGS is undefined (Intel docs)
-            # Opcodes: F6/6 (DIV), F6/7 (IDIV), F7/6 (DIV), F7/7 (IDIV)
-            is_div_idiv = False
-            if idx < len(nbytes) and opcode in (0xF6, 0xF7) and idx + 1 < len(nbytes):
-                modrm = nbytes[idx + 1]
-                reg_field = (modrm >> 3) & 7
-                if reg_field in (6, 7):  # DIV=6, IDIV=7
-                    is_div_idiv = True
-            if is_div_idiv:
-                # Check if a divide error occurred (CS changed = exception taken)
-                init_cs = init_regs.get('cs', 0)
-                expected_cs = final_regs.get('cs', init_cs)
-                if init_cs != expected_cs:
-                    # Divide error occurred - EFLAGS is undefined per Intel docs
-                    # Skip EFLAGS comparison entirely
-                    expected_val = got_val  # Force match
+            if is_div_fault(nbytes, init_regs, final_regs):
+                expected_val = got_val  # Force match
 
-            # For SHLD/SHRD, OF is undefined when count != 1
-            # Opcodes: 0F A4 (SHLD Ib), 0F A5 (SHLD CL), 0F AC (SHRD Ib), 0F AD (SHRD CL)
-            if shxd_count is not None:
-                # For SHLD/SHRD, AF is undefined for all counts.
-                undef_mask = 0xFFFFFFEF  # ~0x10
-                if shxd_count != 1:
-                    # OF is undefined when count != 1.
-                    undef_mask &= 0xFFFFF7FF  # ~0x800
-                expected_val = expected_val & undef_mask
-                got_val = got_val & undef_mask
-                if mask_val is None:
-                    mask_val = undef_mask
-                else:
-                    mask_val = mask_val & undef_mask
-
-            # For shifts/rotates, OF is undefined when count > 1
-            # Opcodes: C0/C1 (grp2 imm8), D0/D1 (grp2 count=1), D2/D3 (grp2 count=CL)
-            is_grp2_shift = False
-            grp2_count = None
-            grp2_modrm_reg = None
-            grp2_width = None
-            if idx < len(nbytes):
-                if opcode in (0xC0, 0xC1):
-                    is_grp2_shift = True
-                    grp2_count = nbytes[-1] & 0x1F  # imm8 masked to 5 bits
-                elif opcode in (0xD0, 0xD1):
-                    is_grp2_shift = True
-                    grp2_count = 1
-                elif opcode in (0xD2, 0xD3):
-                    is_grp2_shift = True
-                    init_ecx = init_regs.get('ecx', 0)
-                    grp2_count = init_ecx & 0x1F  # CL masked to 5 bits
-                if is_grp2_shift and idx + 1 < len(nbytes):
-                    grp2_modrm_reg = (nbytes[idx + 1] >> 3) & 7
-                    # Determine operand width based on opcode
-                    if opcode in (0xC0, 0xD0, 0xD2):  # Eb (byte)
-                        grp2_width = 8
-                    else:  # Ev (word/dword)
-                        # Check for operand size prefix (66h)
-                        has_66 = 0x66 in nbytes[:idx]
-                        d_bit = init_regs.get('d', 0)
-                        if d_bit:
-                            grp2_width = 16 if has_66 else 32
-                        else:
-                            grp2_width = 32 if has_66 else 16
-            if is_grp2_shift and grp2_count is not None and grp2_count > 1:
-                # Mask out OF(11) - undefined for count > 1
-                undef_mask = 0xFFFFF7FF  # ~0x800
-                expected_val = expected_val & undef_mask
-                got_val = got_val & undef_mask
-                if mask_val is None:
-                    mask_val = undef_mask
-                else:
-                    mask_val = mask_val & undef_mask
-            # For SHL/SHR/SAR, CF is undefined when count >= width
-            # modrm_reg: SHL=4, SHR=5, SAL=6(undocumented), SAR=7
-            if (is_grp2_shift and grp2_count is not None and grp2_width is not None
-                    and grp2_modrm_reg in (4, 5, 6, 7) and grp2_count >= grp2_width):
-                # Mask out CF(0) - undefined for count >= width
-                undef_mask = 0xFFFFFFFE  # ~0x01
-                expected_val = expected_val & undef_mask
-                got_val = got_val & undef_mask
-                if mask_val is None:
-                    mask_val = undef_mask
-                else:
-                    mask_val = mask_val & undef_mask
+            if cpu_mode == '486' and is_aam_fault(nbytes, init_regs, final_regs):
+                expected_val &= AAM_FAULT_FLAGS_MASK
+                got_val &= AAM_FAULT_FLAGS_MASK
+                mask_val = (AAM_FAULT_FLAGS_MASK if mask_val is None
+                            else mask_val & AAM_FAULT_FLAGS_MASK)
 
         if got_val != expected_val:
             if mask_val is not None:
@@ -679,6 +793,54 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
                         div_flags_addrs = {flags_addr, flags_addr + 1}
                         skip_flags_ram = True
 
+    # A fault taken after the instruction completed (the trailing HLT could
+    # not be fetched) pushes FLAGS as the instruction left them: the bits it
+    # leaves undefined are undefined in that image too.  The frame's IP then
+    # differs from the instruction's own IP.
+    frame_flags_mask = {}
+    final_cs = final_regs.get('cs', init_regs.get('cs', 0))
+    if nbytes and final_cs != init_regs.get('cs', 0) and 'esp' in final_regs:
+        undef = undefined_flags_mask(nbytes, init_regs, shxd_count)
+        # The capture's own EFLAGS mask names the flags it left undefined.
+        if final_mask and 'eflags' in final_mask:
+            undef &= final_mask['eflags']
+        fin_mem = dict(final_ram)
+        ss_base = final_regs.get('ss', init_regs.get('ss', 0)) << 4
+        fsp = final_regs['esp'] & 0xFFFF
+        ip_addrs = [(ss_base + ((fsp + k) & 0xFFFF)) for k in range(2)]
+        fl_addrs = [(ss_base + ((fsp + 4 + k) & 0xFFFF)) for k in range(2)]
+        if undef != 0xFFFFFFFF and all(a in fin_mem for a in ip_addrs):
+            pushed_ip = fin_mem[ip_addrs[0]] | (fin_mem[ip_addrs[1]] << 8)
+            if pushed_ip != (init_regs.get('eip', 0) & 0xFFFF):
+                frame_flags_mask = {fl_addrs[0]: undef & 0xFF,
+                                    fl_addrs[1]: (undef >> 8) & 0xFF}
+
+    # The pushed FLAGS of a REPE/REPNE CMPS/SCAS fault on a later element
+    # (see rep_cmps_fault_flags): the arithmetic flags from before it.
+    rep_cmps_frame = {}
+    if rep_cmps_fault_flags is not None and 'esp' in final_regs:
+        fin_mem = dict(final_ram)
+        ss_base = final_regs.get('ss', init_regs.get('ss', 0)) << 4
+        fsp = final_regs['esp'] & 0xFFFF
+        ip_addrs = [(ss_base + ((fsp + k) & 0xFFFF)) for k in range(2)]
+        if all(a in fin_mem for a in ip_addrs):
+            pushed_ip = fin_mem[ip_addrs[0]] | (fin_mem[ip_addrs[1]] << 8)
+            if pushed_ip == (init_regs.get('eip', 0) & 0xFFFF):
+                for k in range(2):
+                    a = ss_base + ((fsp + 4 + k) & 0xFFFF)
+                    rep_cmps_frame[a] = ((REP_CMPS_FLAGS >> (8 * k)) & 0xFF,
+                                         (rep_cmps_fault_flags >> (8 * k)) & 0xFF)
+
+    # An AAM #DE frame holds FLAGS as the faulting AAM left them.
+    if (cpu_mode == '486' and nbytes and 'esp' in final_regs and
+            is_aam_fault(nbytes, init_regs, final_regs)):
+        ss_base = final_regs.get('ss', init_regs.get('ss', 0)) << 4
+        fsp = final_regs['esp'] & 0xFFFF
+        fl_addrs = [(ss_base + ((fsp + 4 + k) & 0xFFFF)) for k in range(2)]
+        for k, a in enumerate(fl_addrs):
+            frame_flags_mask[a] = (frame_flags_mask.get(a, 0xFF) &
+                                   (AAM_FAULT_FLAGS_MASK >> (8 * k)) & 0xFF)
+
     for addr, expected_val in final_ram:
         # Skip FLAGS bytes for divide error (undefined per Intel)
         if skip_flags_ram and addr in div_flags_addrs:
@@ -697,6 +859,14 @@ def run_test(test, global_mask, cpu_mode='486', notrace=False):
             if addr == ac_addr:
                 expected_val = ((expected_val & ~0x04) |
                                 ((init_regs.get('eflags', 0) >> 16) & 0x04))
+
+        if addr in rep_cmps_frame:
+            m, v = rep_cmps_frame[addr]
+            expected_val = (expected_val & ~m & 0xFF) | v
+
+        if got_val is not None and addr in frame_flags_mask:
+            expected_val &= frame_flags_mask[addr]
+            got_val &= frame_flags_mask[addr]
 
         if got_val is None:
             errors.append(f"RAM @{addr:08x} not found in results")
@@ -896,9 +1066,14 @@ def run_test_parallel(args):
     try:
         # Disable tracing for parallel runs (faster + no trace file conflicts)
         ok, errors, out = run_test(test, global_mask, cpu_mode, notrace=True)
-        return (moo_file_name, test_idx, ok, errors)
+        return (moo_file_name, test_idx, ok, errors, is_skip(out))
     except Exception as e:
-        return (moo_file_name, test_idx, False, [f"Exception: {str(e)}"])
+        return (moo_file_name, test_idx, False, [f"Exception: {str(e)}"], False)
+
+
+def is_skip(out):
+    """run_test's third value names a skipped (uncompared) case."""
+    return isinstance(out, str) and out.startswith("SKIP")
 
 
 def format_cell_stats(p, t, w, use_color):
@@ -1395,9 +1570,11 @@ def main():
 
         # Process results
         passed = 0
+        skipped = 0
         agg = {}
 
-        for (moo_file_name, test_idx, ok, errors), (test, _, moo_file, _) in zip(results, test_metadata):
+        for (moo_file_name, test_idx, ok, errors, skip), (test, _, moo_file, _) in zip(results, test_metadata):
+            skipped += skip
             # Format status
             status_plain = 'PASS' if ok else 'FAIL'
             if use_color:
@@ -1438,6 +1615,7 @@ def main():
     else:
         # Serial execution (single file or verbose mode)
         passed = 0
+        skipped = 0
         agg = {}
 
         for test, global_mask, moo_file, test_idx in test_metadata:
@@ -1448,6 +1626,7 @@ def main():
                 ok = False
                 errors = [str(e)]
                 out = ""
+            skipped += is_skip(out)
 
             # Format status
             status_plain = 'PASS' if ok else 'FAIL'
@@ -1528,6 +1707,8 @@ def main():
     # Print summary again at the end
     pct = (passed / total * 100.0) if total else 0.0
     print(f"\nSummary: {passed}/{total} ({pct:.1f}%)")
+    if skipped:
+        print(f"{skipped} of the passes were skipped, not compared")
 
     # Print skipped test counts
     if skipped_fault_count > 0 or skipped_lock_count > 0:
