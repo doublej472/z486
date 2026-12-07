@@ -30,6 +30,7 @@ X87_RTL := $(X87_DIR)/x87_pkg.sv \
 			$(X87_DIR)/x87_control.sv
 
 RTL_SRCS := $(Z486_DIR)/z486_pkg.sv \
+			$(Z486_DIR)/z486_cache_map_pkg.sv \
 			$(Z486_DIR)/z486_roms.sv \
 			$(Z486_DIR)/dsp_mul.sv \
 			$(Z486_DIR)/z486_eu2_sidecar.sv \
@@ -50,6 +51,7 @@ RTL_SRCS := $(Z486_DIR)/z486_pkg.sv \
 
 RTL_DEPS := $(Z486_DIR)/z486_types.svh \
 			$(Z486_DIR)/z486_platform.svh \
+			$(Z486_DIR)/z486_pc98_preset.svh \
 			$(Z486_DIR)/uop_defs.svh \
 			$(Z486_DIR)/rom_entries.svh \
 			$(Z486_DIR)/struct_op.svh \
@@ -463,3 +465,33 @@ test-throttle-rate: obj_dir/Vtb_protected_mode
 # (throttle setting, memory latency).
 test-throttle-invariance: obj_dir/Vtb_protected_mode
 	./test_throttle_invariance.py --jobs $(JOBS) --sel $(THROTTLE_SELS) --lat $(INVARIANCE_LATS)
+
+# Memory-map template package: every window function against a reference.
+TB_MEMMAP_SRCS := tb_memmap_template.sv
+CPP_MEMMAP_SRCS := sim_main_memmap_template.cpp
+obj_dir/Vtb_memmap_template: $(Z486_DIR)/z486_cache_map_pkg.sv $(Z486_DIR)/z486_pc98_preset.svh $(TB_MEMMAP_SRCS) $(CPP_MEMMAP_SRCS)
+	$(VERILATOR) $(VFLAGS) --top-module tb_memmap_template \
+		$(Z486_DIR)/z486_cache_map_pkg.sv $(TB_MEMMAP_SRCS) $(CPP_MEMMAP_SRCS)
+
+.PHONY: test-memmap-template
+test-memmap-template: obj_dir/Vtb_memmap_template
+	./obj_dir/Vtb_memmap_template
+
+# Full-core PC-98 map at the external port: each window's line-fill vs
+# single-beat shape, DIRECT-write I$ invalidation (launch pulse, snoop
+# collision slot) and DIRECT SMC, with immediate and delayed write acceptance.
+TB_PC98_MAP_SRCS := tb_pc98_map.sv
+CPP_PC98_MAP_SRCS := sim_main_pc98_map.cpp
+obj_dir/Vtb_pc98_map: $(RTL_SRCS) $(RTL_DEPS) $(TB_PC98_MAP_SRCS) $(CPP_PC98_MAP_SRCS)
+	$(VERILATOR) $(VFLAGS) --top-module tb_pc98_map \
+		$(TB_PC98_MAP_SRCS) $(RTL_SRCS) $(CPP_PC98_MAP_SRCS)
+
+.PHONY: test-pc98-map-bus
+test-pc98-map-bus: obj_dir/Vtb_pc98_map
+	@./obj_dir/Vtb_pc98_map > obj_dir/z486_pc98_map.out 2>&1 \
+		&& grep -q "PC98 MAP TEST PASS" obj_dir/z486_pc98_map.out \
+		|| (tail -n 30 obj_dir/z486_pc98_map.out; exit 1)
+	@./obj_dir/Vtb_pc98_map +write_wait=5 > obj_dir/z486_pc98_map_wait.out 2>&1 \
+		&& grep -q "PC98 MAP TEST PASS" obj_dir/z486_pc98_map_wait.out \
+		|| (tail -n 30 obj_dir/z486_pc98_map_wait.out; exit 1)
+	@echo "PC-98 map port bench: PASS (immediate and delayed write accept)"

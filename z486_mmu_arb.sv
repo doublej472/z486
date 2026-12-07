@@ -4,11 +4,15 @@
 //
 `include "z486_platform.svh"
 `include "z486_types.svh"
+`include "z486_memmap.svh"
 
 (* altera_attribute = "-name QII_AUTO_PACKED_REGISTERS NORMAL" *)
-module z486_mmu_arb (
+module z486_mmu_arb #(
+    `Z486_MEMMAP_PARAMS
+) (
     input  logic              clk,
     input  logic              reset_n,
+    input  logic              win0_unmapped,      // template window 0 open (not RAM)
 
     // Architectural mode & control registers
     input  logic              a20_enable,
@@ -260,6 +264,12 @@ module z486_mmu_arb (
         end
     endfunction
 
+    // Device page (not plain RAM under the memory-map template): no posted
+    // store, no VIPT load. Window 0 and the A20 gate are qualified live.
+    `Z486_MEMMAP_PAGE_DEV_FN
+    localparam bit MEMMAP_TEMPLATE = VGA_ENABLE | APERTURE_ENABLE | ALIAS_ENABLE |
+                                     WIN0_ENABLE | NO_ALLOC_ENABLE;
+
     wire [3:0] dr7_en_mask = { |dr7[7:6], |dr7[5:4], |dr7[3:2], |dr7[1:0] };
     logic [3:0] dbg_match_r;
     logic       dbg_trap_r;
@@ -344,12 +354,14 @@ module z486_mmu_arb (
         .vipt_refill_writable (vipt_refill_w),
         .vipt_refill_user     (vipt_refill_u),
         .vipt_refill_dirty    (vipt_refill_d),
+        .vipt_refill_dev      (memmap_page_dev(vipt_refill_pfn)),
         .update_valid         (pw_done_ok && !pw_fault),
         .update_vpn           (pw_lin_addr[31:12]),
         .update_pfn           (pw_pfn),
         .update_writable      (pw_writable),
         .update_user          (pw_user),
         .update_dirty         (pw_dirty),
+        .update_dev           (memmap_page_dev(pw_pfn)),
         .invalidate_all       (tlb_flush_all),
         .invalidate_page      (tlb_invlpg_valid),
         .invalidate_vpn       (tlb_invlpg_lin[31:12])
@@ -507,9 +519,15 @@ module z486_mmu_arb (
     wire        ex_tlb_ok   = !cr0_pg ? 1'b1 : (vipt_tlb_ok || wr_tlb_ok);
     wire [31:0] ex_phys_raw = !cr0_pg ? ex_vipt_lin :
                               vipt_tlb_ok ? vipt_tlb_phys : {wr_cache_pfn, ex_vipt_lin[11:0]};
-    wire        ex_is_vga   = !cr0_pg ? (ex_vipt_lin_a20[31:17] == 15'b0000_0000_0000_101) :
-                              vipt_tlb_ok ? vipt_tlb_is_vga : wr_cache_vga;
-    wire        ex_load_vga = !cr0_pg ? (ex_load_lin_a20[31:17] == 15'b0000_0000_0000_101) :
+    // Live template terms of a posted store: window 0 while it is open, and any
+    // page A20 masking moves (the TLB holds the unmasked frame).
+    wire        ex_live_dev = MEMMAP_TEMPLATE &&
+                              ((WIN0_ENABLE && win0_unmapped &&
+                                z486_cache_map_pkg::z486_page_in_window(ex_phys_raw[31:12], WIN0_BASE, WIN0_TOP)) ||
+                               (!a20_enable_r && ex_phys_raw[20]));
+    wire        ex_is_vga   = (!cr0_pg ? memmap_page_dev(ex_vipt_lin_a20[31:12]) :
+                               vipt_tlb_ok ? vipt_tlb_is_vga : wr_cache_vga) || ex_live_dev;
+    wire        ex_load_vga = !cr0_pg ? memmap_page_dev(ex_load_lin_a20[31:12]) :
                               vipt_tlb_is_vga;
 
     // VIPT load resolve uses strictly registered vipt_probe_lin_r (zero sec_lin / EA into D$ tag compare or shifter!)
@@ -679,7 +697,7 @@ module z486_mmu_arb (
             dcache_req_write            = pw_mem_wr;
             dcache_req_be               = 4'hF;
             dcache_req_wdata            = pw_mem_wdata;
-            dcache_req_is_vga_mem       = (pw_addr_a20[31:17] == 15'b0000_0000_0000_101);
+            dcache_req_is_vga_mem       = memmap_page_dev(pw_addr_a20[31:12]);
             pw_mem_ready                = pw_mem_wr ? dcache_req_complete : dcache_read_complete;
         end else begin
             case (mstate)
@@ -838,7 +856,7 @@ module z486_mmu_arb (
                         wr_tlb_vpn[wr_tlb_repl] <= alin_r[31:12];
                         wr_tlb_pfn[wr_tlb_repl] <= pw_pfn;
                         wr_tlb_u[wr_tlb_repl]   <= pw_user;
-                        wr_tlb_vga[wr_tlb_repl] <= (pa_w[31:17] == 15'b0000_0000_0000_101);
+                        wr_tlb_vga[wr_tlb_repl] <= memmap_page_dev(pa_w[31:12]);
                         wr_tlb_repl             <= ~wr_tlb_repl;
                     end
                 end
@@ -970,8 +988,8 @@ module z486_mmu_arb (
                         la1  = a20_enable_r ? p1_l   : (p1_l & ~32'h0010_0000);
                         p0_phys_r <= alin_r;
                         p1_phys_r <= p1_l;
-                        p0_vga_r  <= (la0[31:17] == 15'b0000_0000_0000_101);
-                        p1_vga_r  <= (la1[31:17] == 15'b0000_0000_0000_101);
+                        p0_vga_r  <= memmap_page_dev(la0[31:12]);
+                        p1_vga_r  <= memmap_page_dev(la1[31:12]);
                         if (akind_r == AUTH_PROBE_W) begin
                             auth_done <= 1'b1;
                             mstate    <= MS_IDLE;
@@ -1046,7 +1064,7 @@ module z486_mmu_arb (
                             logic [31:0] pa_a20;
                             pa_a20    = a20_enable_r ? {pw_pfn, alin_r[11:0]} : ({pw_pfn, alin_r[11:0]} & ~32'h0010_0000);
                             p0_phys_r <= {pw_pfn, alin_r[11:0]};
-                            p0_vga_r  <= (pa_a20[31:17] == 15'b0000_0000_0000_101);
+                            p0_vga_r  <= memmap_page_dev(pa_a20[31:12]);
                             if (asplit_r) begin
                                 logic [31:0] p1_lin_n;
                                 p1_lin_n        = {alin_r[31:12] + 20'd1, 12'h000};
@@ -1116,7 +1134,7 @@ module z486_mmu_arb (
                             logic [31:0] pa_a20;
                             pa_a20    = a20_enable_r ? {pw_pfn, 12'h000} : ({pw_pfn, 12'h000} & ~32'h0010_0000);
                             p1_phys_r <= {pw_pfn, 12'h000};
-                            p1_vga_r  <= (pa_a20[31:17] == 15'b0000_0000_0000_101);
+                            p1_vga_r  <= memmap_page_dev(pa_a20[31:12]);
                             if (akind_r == AUTH_PROBE_W) begin auth_done <= 1'b1; mstate <= MS_IDLE; end
                             else mstate <= MS_CHUNK_REQ;
                         end

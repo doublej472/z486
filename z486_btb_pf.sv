@@ -13,7 +13,8 @@ module z486_btb_pf (
     // Segment & coherence context
     input  logic [31:0]  cs_base,
     input  logic [31:0]  cs_limit,
-    input  logic         ic_inv_all,          // TLB flush / INVLPG / CR0.PG change
+    input  logic         ic_inv_all,          // TLB flush / INVLPG / CR0.PG change / A20 change
+    input  logic         pf_ic_nocache,       // the returning line was not installed in the I-cache
     input  logic         pf_hold,             // Hold new icache launches while CS/PM transition is in flight
 
     // EX authoritative flush (mispredict, far branch, exception, interrupt, SMC)
@@ -277,7 +278,10 @@ module z486_btb_pf (
     wire        use_fill   = ic_pf_ret || use_ic_ret || lim_marker;
     wire  [4:0] eff_f_cnt  = (ic_pf_ret || lim_marker) ? 5'd1 : (use_ic_ret ? fill_push_cnt : 5'd0);
 
-    wire        slot_can_cache = (cs_base[3:0] == 4'd0) && lim_fits && !fault_stopped &&
+    // A line the I-cache did not install (a NO_ALLOC window, cache off) is not
+    // kept in a loop slot either: a later write by another master could not
+    // reach it.
+    wire        slot_can_cache = (cs_base[3:0] == 4'd0) && lim_fits && !fault_stopped && !pf_ic_nocache &&
                                  !smc_wr_valid && (req_eip_lat[31:4] != 28'hFFF_FFFF);
     wire        full_half_fill = slot_can_cache && ((q_cnt == 6'd0) || (wr_ptr[3:0] == 4'd0));
 

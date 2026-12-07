@@ -31,6 +31,7 @@ module tb_l1_icache #(parameter ENABLE_SHARED_MAILBOX = 0);
     reg patch_valid = 1'b0;
     reg [31:0] invalidate_addr = 32'h0;
     reg invalidate_valid = 1'b0;
+    reg cpu_no_alloc = 1'b0;
 
     l1_icache #(.SET_BITS(3), .ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) dut (
         .clk(clk),
@@ -38,8 +39,10 @@ module tb_l1_icache #(parameter ENABLE_SHARED_MAILBOX = 0);
         .cpu_addr(cpu_addr),
         .cpu_line(cpu_line),
         .cpu_valid(cpu_valid),
+        .cpu_no_alloc(cpu_no_alloc),
         .cpu_ready(cpu_ready),
         .cpu_resp_valid(cpu_resp_valid),
+        .cpu_resp_uncached(),
         .mem_addr(mem_addr),
         .mem_dout(mem_dout),
         .mem_line_dout(mem_line_dout),

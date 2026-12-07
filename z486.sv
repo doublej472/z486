@@ -1,5 +1,6 @@
 `include "z486_platform.svh"
 `include "z486_types.svh"
+`include "z486_memmap.svh"
 
 module z486
 #(
@@ -11,13 +12,17 @@ module z486
     parameter ENABLE_X87 = 0,
     parameter ENABLE_DEVICE_MMIO = 0,
     parameter [31:0] DEVICE_MMIO_MASK = 32'hff00_0000,
-    parameter bit ENABLE_HW_DEBUG = 1'b0
+    parameter bit ENABLE_HW_DEBUG = 1'b0,
+    // Memory-map template (z486_memmap.svh; the PC-98 map: z486_pc98_preset.svh)
+    `Z486_MEMMAP_PARAMS
 )
 (
     input              clk,
     input              reset_n,
     input              device_mmio_enable,
     input      [31:0]  device_mmio_base,
+    input              win0_unmapped,      // opens template window 0 (its target is not RAM)
+    input      [31:0]  ram_cache_top,      // cacheable-RAM top, read with RAM_BOUND_ENABLE
 
     // 32-bit bus interface (ready/valid handshake)
     output     [31:2]  addr,
@@ -123,6 +128,12 @@ module z486
     reg        triple_fault_r;
 
     assign triple_fault_reset = triple_fault_r;
+
+    // synthesis translate_off
+    // The A20 gate clears physical bit 20 only (cache_unit, z486_mmu_arb).
+    initial if (A20_MASK_OFF !== 32'hffef_ffff)
+        $fatal(1, "z486: A20_MASK_OFF %h is not supported (bit 20 only)", A20_MASK_OFF);
+    // synthesis translate_on
 
     // Public named aliases for testbenches / cosim / hw_dbg
     wire [31:0] EAX = gpr[0];
@@ -363,6 +374,9 @@ module z486
     wire  [127:0] icache_rdata;
     wire          walk_biu_pending;
     wire          dcache_stores_drained;
+    wire          icache_resp_uncached;
+
+    wire          ic_inv_all;
 
     // =========================================================================
     // Prefetch + BTB + RSB (`z486_btb_pf`)
@@ -372,7 +386,8 @@ module z486
         .reset_n             (reset_n),
         .cs_base             (segs[ZSEG_CS].base),
         .cs_limit            (cs_limit),
-        .ic_inv_all          (tlb_flush_all || tlb_invlpg_valid),
+        .ic_inv_all          (ic_inv_all),
+        .pf_ic_nocache       (icache_resp_uncached),
         .pf_hold             (halted || pm_busy || ex_need_cs_flush_r),
         .ex_flush_valid      (ex_flush_valid),
         .ex_flush_eip        (ex_flush_eip),
@@ -506,10 +521,13 @@ module z486
         .ICACHE_SET_BITS       (ICACHE_SET_BITS),
         .ENABLE_X87            (ENABLE_X87),
         .ENABLE_DEVICE_MMIO    (ENABLE_DEVICE_MMIO),
-        .DEVICE_MMIO_MASK      (DEVICE_MMIO_MASK)
+        .DEVICE_MMIO_MASK      (DEVICE_MMIO_MASK),
+        `Z486_MEMMAP_PASS
     ) memory_inst (
         .clk                               (clk),
         .reset_n                           (reset_n),
+        .win0_unmapped                     (win0_unmapped),
+        .ram_cache_top                     (ram_cache_top),
         .a20_enable                        (a20_enable),
         .cache_enable                      (!cache_off_req && !cache_off_sim),
         .x87_off                           (x87_off),
@@ -561,6 +579,7 @@ module z486
         .icache_req_accepted               (icache_req_accepted),
         .icache_req_complete               (icache_req_complete),
         .icache_rdata                      (icache_rdata),
+        .icache_resp_uncached              (icache_resp_uncached),
         .snoop_addr                        (snoop_addr),
         .snoop_valid                       (snoop_valid),
         .addr                              (addr),
@@ -581,6 +600,15 @@ module z486
 
     logic              tlb_flush_all, tlb_invlpg_valid;
     logic [31:0]       tlb_invlpg_lin;
+
+    // Kill every prefetched copy of code: a TLB flush or INVLPG, or an A20 gate
+    // change (the same linear address now reaches another physical line).
+    logic         a20_enable_q;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) a20_enable_q <= 1'b1;
+        else          a20_enable_q <= a20_enable;
+    wire          ic_inv_a20  = a20_enable_q != a20_enable;
+    assign        ic_inv_all  = tlb_flush_all || tlb_invlpg_valid || ic_inv_a20;
     logic              dbg_data_clear;
     wire  [3:0]        dbg_data_match;
     wire               dbg_data_trap_hit;
@@ -612,9 +640,10 @@ module z486
     wire  [63:0]       mmu_auth_rdata64;
     wire  [31:0]       mmu_auth_lin;
 
-    z486_mmu_arb mmu_inst (
+    z486_mmu_arb #(`Z486_MEMMAP_PASS) mmu_inst (
         .clk                               (clk),
         .reset_n                           (reset_n),
+        .win0_unmapped                     (win0_unmapped),
         .a20_enable                        (a20_enable),
         .pe                                (pe),
         .vm                                (vm),

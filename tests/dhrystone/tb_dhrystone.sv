@@ -71,6 +71,7 @@ module tb_dhrystone;
 `ifdef Z486_CURRENT_CORE
         .device_mmio_enable(1'b0),
         .device_mmio_base(32'd0),
+        .win0_unmapped(1'b0), .ram_cache_top(32'h0),
 `endif
         .addr(read_addr),
         .be(read_be),

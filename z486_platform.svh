@@ -36,6 +36,12 @@
 `define Z486_USE_ALTERA_MEMORY
 `endif
 
+// Physical address bits the L1 tags hold (27 = 128 MiB). A memory-map template's
+// NO_ALLOC_BOUND must not exceed this reach (cache_unit checks it).
+`ifndef Z486_L1_PHYS_ADDR_BITS
+`define Z486_L1_PHYS_ADDR_BITS 27
+`endif
+
 // Synthesis intent. These macros must never change a visible cycle contract.
 `ifdef Z486_XILINX
 `define Z486_BLOCK_RAM             (* ram_style = "block" *)

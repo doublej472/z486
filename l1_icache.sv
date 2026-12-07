@@ -15,8 +15,10 @@ module l1_icache #(
     input  [31:0] cpu_addr,
     output [127:0] cpu_line,
     input         cpu_valid,
+    input         cpu_no_alloc,     // memory-map template: read the line, do not install it
     output        cpu_ready,
     output        cpu_resp_valid,
+    output        cpu_resp_uncached, // the responding line was read but not installed
 
     // Memory side.
     output [31:0] mem_addr,
@@ -46,7 +48,7 @@ localparam integer WORD_OFFSET_BITS = 2;
 localparam integer BYTE_OFFSET_BITS = 2;
 localparam integer LINE_OFFSET_BITS = WORD_OFFSET_BITS + BYTE_OFFSET_BITS;
 localparam integer NUM_SETS = 1 << SET_BITS;
-localparam integer PHYS_ADDR_BITS = 27; // maximum supported RAM is 128MB
+localparam integer PHYS_ADDR_BITS = `Z486_L1_PHYS_ADDR_BITS;
 localparam integer TAG_BITS = PHYS_ADDR_BITS - LINE_OFFSET_BITS - SET_BITS;
 localparam integer SET_LSB = LINE_OFFSET_BITS;
 localparam integer SET_MSB = SET_LSB + SET_BITS - 1;
@@ -70,7 +72,7 @@ wire [SET_BITS-1:0] patch_set = patch_addr[SET_MSB:SET_LSB];
 wire [WORD_OFFSET_BITS-1:0] patch_word = patch_addr[LINE_OFFSET_BITS-1:BYTE_OFFSET_BITS];
 // The prefetcher consumes whole 16-byte lines, so an uncacheable fetch reads
 // the full line like a fill and delivers it without installing it.
-wire cpu_uncacheable = !cache_enable ||
+wire cpu_uncacheable = !cache_enable || cpu_no_alloc ||
                       (ENABLE_SHARED_MAILBOX && (cpu_addr[31:13] == 19'h67));
 reg  fill_uncached_r;                  // the current fill must not install
 
@@ -337,6 +339,7 @@ end
 
 assign cpu_line = lookup_read_hit_now ? lookup_way_line : line_r;
 assign cpu_resp_valid = lookup_read_hit_now || resp_valid_r;
+assign cpu_resp_uncached = (state != S_LOOKUP) && fill_uncached_r;
 
 wire tag_reset_write = (state == S_RESET_INIT);
 wire tag_fill_write = (state == S_FILL) &&

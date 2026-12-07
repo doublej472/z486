@@ -2,6 +2,7 @@
 // Memory Unit
 // Connects the bus interface unit and the cache unit
 //
+`include "z486_memmap.svh"
 module memory #(
     parameter PROTECT_UMA_ROM = 0,
     parameter ENABLE_SHARED_MAILBOX = 0,
@@ -10,7 +11,8 @@ module memory #(
     parameter ICACHE_SET_BITS = 7,
     parameter ENABLE_X87 = 0,
     parameter ENABLE_DEVICE_MMIO = 0,
-    parameter [31:0] DEVICE_MMIO_MASK = 32'hff00_0000
+    parameter [31:0] DEVICE_MMIO_MASK = 32'hff00_0000,
+    `Z486_MEMMAP_PARAMS
 ) (
     input              clk,
     input              reset_n,
@@ -19,6 +21,8 @@ module memory #(
     input              x87_off,       // Dev menu: no coprocessor
     input              device_mmio_enable,
     input      [31:0]  device_mmio_base,
+    input              win0_unmapped,   // opens the template's window 0
+    input      [31:0]  ram_cache_top,   // the cacheable-RAM top (RAM_BOUND_ENABLE)
 
     // Paging-unit demand request
     input              dcache_req_valid,
@@ -78,6 +82,7 @@ module memory #(
     output             icache_req_accepted, // Prefetch request ownership transferred
     output             icache_req_complete, // Full instruction line is valid
     output     [127:0] icache_rdata,
+    output             icache_resp_uncached, // ... and was not installed
 
     // External memory writers invalidate both caches.
     input      [31:0]  snoop_addr,
@@ -128,7 +133,14 @@ wire dcache_read_pending;
 wire direct_rd_pending;
 wire ext_valid_r;
 wire icache_read_pending;
-cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .DCACHE_SET_BITS(DCACHE_SET_BITS), .DCACHE_LINE_WRAP(DCACHE_LINE_WRAP), .ICACHE_SET_BITS(ICACHE_SET_BITS), .ENABLE_DEVICE_MMIO(ENABLE_DEVICE_MMIO), .DEVICE_MMIO_MASK(DEVICE_MMIO_MASK)) cache_unit_inst (
+wire dcache_req_is_uncached;
+wire dcache_req_unordered;
+wire dcache_req_is_direct;
+wire icache_invalidate_valid;
+wire [31:0] icache_invalidate_addr;
+wire icache_invalidate_held;
+cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .DCACHE_SET_BITS(DCACHE_SET_BITS), .DCACHE_LINE_WRAP(DCACHE_LINE_WRAP), .ICACHE_SET_BITS(ICACHE_SET_BITS), .ENABLE_DEVICE_MMIO(ENABLE_DEVICE_MMIO), .DEVICE_MMIO_MASK(DEVICE_MMIO_MASK),
+             `Z486_MEMMAP_PASS) cache_unit_inst (
     // Clock, reset and board configuration
     .clk(clk),
     .reset_n(reset_n),
@@ -136,6 +148,8 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     .cache_enable(cache_enable),
     .device_mmio_enable(device_mmio_enable),
     .device_mmio_base(device_mmio_base),
+    .win0_unmapped(win0_unmapped),
+    .ram_cache_top(ram_cache_top),
     // Paging unit: demand data request (physical address, before A20 masking)
     .dcache_req_valid(dcache_req_valid),
     .dcache_req_phys_addr_raw(dcache_req_phys_addr_raw),
@@ -172,10 +186,14 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     .icache_req_accepted(icache_req_accepted),
     .icache_req_complete(icache_req_complete),
     .icache_rdata(icache_rdata),
+    .icache_resp_uncached(icache_resp_uncached),
     // Bus interface unit: request routing and D-cache CPU response
     .x87_req_selected(x87_req_selected),
     .normal_cache_req(normal_cache_req),
     .dcache_req_is_device_mmio(dcache_req_is_device_mmio),
+    .dcache_req_is_uncached(dcache_req_is_uncached),
+    .dcache_req_unordered(dcache_req_unordered),
+    .dcache_req_is_direct(dcache_req_is_direct),
     .dcache_req_phys_addr(dcache_req_phys_addr),
     .dcache_cpu_ready(dcache_cpu_ready),
     .dcache_cpu_wr_ready(dcache_cpu_wr_ready),
@@ -207,7 +225,10 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     .line_din(line_din),
     // External coherence (snoop invalidation)
     .snoop_addr(snoop_addr),
-    .snoop_valid(snoop_valid)
+    .snoop_valid(snoop_valid),
+    .icache_invalidate_addr(icache_invalidate_addr),
+    .icache_invalidate_valid(icache_invalidate_valid),
+    .icache_invalidate_held(icache_invalidate_held)
 );
 
 bus_unit #(.ENABLE_X87(ENABLE_X87)) bus_unit_inst (
@@ -222,7 +243,9 @@ bus_unit #(.ENABLE_X87(ENABLE_X87)) bus_unit_inst (
     .dcache_direct_wdata(dcache_direct_wdata),
     .dcache_req_is_io(dcache_req_is_io),
     .dcache_req_is_inta(dcache_req_is_inta),
-    .dcache_req_is_vga_mem(dcache_req_is_vga_mem),
+    .dcache_req_is_uncached(dcache_req_is_uncached),
+    .dcache_req_unordered(dcache_req_unordered),
+    .dcache_req_is_direct(dcache_req_is_direct),
     .dcache_req_is_x87(dcache_req_is_x87),
     .dcache_req_accepted(dcache_req_accepted),
     .dcache_req_complete(dcache_req_complete),
@@ -279,6 +302,11 @@ bus_unit #(.ENABLE_X87(ENABLE_X87)) bus_unit_inst (
     .dout(dout),
     .din(din),
     .resp_valid(resp_valid),
-    .line_resp_valid(line_resp_valid)
+    .line_resp_valid(line_resp_valid),
+    .snoop_addr(snoop_addr),
+    .snoop_valid(snoop_valid),
+    .icache_invalidate_valid(icache_invalidate_valid),
+    .icache_invalidate_addr(icache_invalidate_addr),
+    .icache_invalidate_held(icache_invalidate_held)
 );
 endmodule

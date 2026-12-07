@@ -117,6 +117,7 @@ z486 #(
     .reset_n(reset_n),
     .device_mmio_enable(1'b0),
     .device_mmio_base(32'd0),
+    .win0_unmapped(1'b0), .ram_cache_top(32'h0),
     .addr(cpu_addr),
     .be(cpu_be),
     .burstcount(cpu_burstcount),
