@@ -326,6 +326,25 @@ module z486_mmu_arb (
     wire         vipt_tlb_lin_match = vipt_tlb_ok_r    && ex_vipt_match_in;
     wire         vipt_probe_match   = vipt_dcache_ok_r && ex_vipt_match_in;
 
+    // A TLB flush (MOV CR3, CR0.PG/WP change, INVLPG) while a walk is in flight
+    // voids the walk: it read the old tables. Its result is neither installed
+    // nor used; the owner re-issues it.
+    logic        pw_busy_r, pw_stale_r;
+    wire         pw_stale_now = pw_stale_r || ((tlb_flush_all || tlb_invlpg_valid) && (pw_busy_r || pw_walk_req));
+    wire         pw_done_ok   = pw_done && !pw_stale_now;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            pw_busy_r  <= 1'b0;
+            pw_stale_r <= 1'b0;
+        end else if (pw_done) begin
+            pw_busy_r  <= 1'b0;
+            pw_stale_r <= 1'b0;
+        end else begin
+            if (pw_walk_req) pw_busy_r <= 1'b1;
+            if (pw_stale_now) pw_stale_r <= 1'b1;
+        end
+    end
+
     paging_tlb u_tlb (
         .clk                  (clk),
         .reset_n              (reset_n),
@@ -352,7 +371,7 @@ module z486_mmu_arb (
         .vipt_refill_writable (tlb_writable),
         .vipt_refill_user     (tlb_user),
         .vipt_refill_dirty    (tlb_dirty),
-        .update_valid         (pw_done && !pw_fault),
+        .update_valid         (pw_done_ok && !pw_fault),
         .update_vpn           (tlb_lin_addr[31:12]),
         .update_pfn           (pw_pfn),
         .update_writable      (pw_writable),
@@ -844,7 +863,7 @@ module z486_mmu_arb (
                     wr_upd_vga = vipt_tlb_is_vga;
                 end else if ((mstate == MS_CHK_P0) && !wr_upd_already && !auth_seg_fault && tlb_hit && tlb_writable && tlb_dirty) begin
                     wr_upd_en  = 1'b1;
-                end else if ((mstate == MS_WALK_P0) && !wr_upd_already && pw_done && !pw_fault && pw_writable && pw_dirty) begin
+                end else if ((mstate == MS_WALK_P0) && !wr_upd_already && pw_done_ok && !pw_fault && pw_writable && pw_dirty) begin
                     wr_upd_en  = 1'b1;
                     wr_upd_pfn = pw_pfn;
                     wr_upd_u   = pw_user;
@@ -861,7 +880,7 @@ module z486_mmu_arb (
 
                 // Update 2-entry ITLB (single shared duplicate-VPN comparator)
                 it_upd_en  = ((mstate == MS_IC_CHK) && tlb_hit && !((cpl == 2'd3) && !tlb_user)) ||
-                             ((mstate == MS_IC_WALK) && pw_done && !pw_fault);
+                             ((mstate == MS_IC_WALK) && pw_done_ok && !pw_fault);
                 it_upd_pfn = (mstate == MS_IC_CHK) ? tlb_phys_addr[31:12] : pw_pfn;
                 it_upd_u   = (mstate == MS_IC_CHK) ? tlb_user            : pw_user;
                 if (it_upd_en &&
@@ -1016,7 +1035,9 @@ module z486_mmu_arb (
                 end
 
                 MS_WALK_P0: begin
-                    if (pw_done) begin
+                    if (pw_done && pw_stale_now) begin
+                        pw_walk_req <= 1'b1;
+                    end else if (pw_done) begin
                         if (pw_fault) begin
                             auth_done          <= 1'b1;
                             auth_fault         <= 1'b1;
@@ -1074,7 +1095,9 @@ module z486_mmu_arb (
                 end
 
                 MS_WALK_P1: begin
-                    if (pw_done) begin
+                    if (pw_done && pw_stale_now) begin
+                        pw_walk_req <= 1'b1;
+                    end else if (pw_done) begin
                         if (pw_fault) begin
                             auth_done          <= 1'b1;
                             auth_fault         <= 1'b1;
@@ -1232,7 +1255,9 @@ module z486_mmu_arb (
                 end
 
                 MS_IC_WALK: begin
-                    if (pw_done) begin
+                    if (pw_done && pw_stale_now) begin
+                        pw_walk_req <= 1'b1;
+                    end else if (pw_done) begin
                         if (pw_fault) begin
                             pf_ic_done_r   <= 1'b1;
                             pf_ic_pfault_r <= 1'b1;
