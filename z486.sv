@@ -4636,7 +4636,7 @@ module z486
                     ex_need_cs_flush_r <= 1'b0;
 
                     if ((ret_take_tf || ret_take_db) && !single_step) begin
-                        DR6            <= DR6 | (ret_take_db ? {28'd0, dbg_data_match} : 32'd0)
+                        DR6            <= (ret_take_db ? ((DR6 & ~32'h0000_000F) | {28'd0, dbg_data_match & dr7_en_bits}) : DR6)
                                               | (ret_take_tf ? 32'h0000_4000 : 32'd0);
                         dbg_dclr_r     <= 1'b1;
                         pm_sexc_r      <= 1'b1;
