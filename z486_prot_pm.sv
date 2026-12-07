@@ -353,6 +353,7 @@ module z486_prot_pm (
     logic        flt_pend;
     logic [7:0]  flt_vec, first_flt_vec;
     logic        flt_herr;
+    logic        flt_newstk;     // #SS on an interrupt's new inner stack
     logic [15:0] flt_err;
     logic [1:0]  flt_depth;      // 0=normal, 1=delivering 1st fault, 2=delivering #DF
 
@@ -550,6 +551,7 @@ module z486_prot_pm (
     // as 2 bytes and moves ESP by 4 on a 32-bit stack.
     wire         pseq_err_slot_c = (pseq_mode_r == PSEQ_TSW_ERR) ||
                                    ((pseq_mode_r >= PSEQ_IDT_SAME) && (pseq_fslot_c >= 4'd9));
+    wire         pseq_idt_newstk_c = (pseq_mode_r == PSEQ_IDT_PRIV) || (pseq_mode_r == PSEQ_IDT_VM);
     always_comb begin
         logic [3:0] s_m2, s_m3, s_m10, s_m11;
         s_m2  = 4'(tsw_step - 5'd2);
@@ -896,6 +898,7 @@ module z486_prot_pm (
             flt_vec          <= 8'd0;
             first_flt_vec    <= 8'd0;
             flt_herr         <= 1'b0;
+            flt_newstk       <= 1'b0;
             flt_err          <= 16'd0;
             flt_depth        <= 2'd0;
             tsw_committed_r  <= 1'b0;
@@ -1325,7 +1328,12 @@ module z486_prot_pm (
                     lim_bad = exp_dn ? ((pseq_off_c <= lim) || (end_off > max_off)) : (end_off > {1'b0, lim});
 
                     if (lim_bad) begin
-                        latch_fault(8'd12, 1'b1, pseq_sup ? (cur_pseq_ss.sel & 16'hFFFC) : 16'd0);
+                        // A real Am486DX4 delivers #SS(new SS + EXT) for a #GP from CPL3 whose
+                        // ring-0 stack cannot hold the frame, not #DF (CPUSUITE-XE10
+                        // exc_newstack_ss: 39h); Intel SDM INT n: "#SS(error_code(NewSS,0,EXT))".
+                        flt_newstk <= pseq_idt_newstk_c;
+                        latch_fault(8'd12, 1'b1, pseq_sup ? ((cur_pseq_ss.sel & 16'hFFFC) |
+                                                             {15'd0, pseq_idt_newstk_c && v_ext}) : 16'd0);
                     end else begin
                         logic [31:0] wval;
                         case (pseq_mode_r)
@@ -1443,6 +1451,7 @@ module z486_prot_pm (
                     fherr     = flt_herr;
                     ferr      = flt_err;
                     flt_pend  <= 1'b0;
+                    flt_newstk <= 1'b0;
 
                     if (flt_depth == 2'd0) begin
                         faulted_out      <= 1'b1;
@@ -1469,7 +1478,7 @@ module z486_prot_pm (
                         p_pf = (first_flt_vec == 8'd14);
                         c_c  = is_contrib_vec(fvec);
                         c_pf = (fvec == 8'd14);
-                        if ((p_c && c_c) || (p_pf && (c_c || c_pf))) begin
+                        if (((p_c && c_c) || (p_pf && (c_c || c_pf))) && !flt_newstk) begin
                             flt_depth   <= 2'd2;
                             v_vec       <= 8'd8;
                             v_kind      <= 2'd1;
