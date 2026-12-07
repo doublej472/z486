@@ -88,6 +88,7 @@ module z486_mmu_arb (
     input  z486_auth_kind_t  auth_kind,
     input  logic              auth_supervisor,
     input  logic              auth_seg_linear,
+    input  logic              auth_stack_push,    // linear stack push: data breakpoints apply
     input  logic [2:0]        auth_seg,
     input  logic [31:0]       auth_off,
     input  logic [3:0]        auth_bytes,         // 1..10
@@ -573,7 +574,7 @@ module z486_mmu_arb (
     // Authoritative Demand & Prefetch Arbitrator State Machine
     // -------------------------------------------------------------------------
     z486_auth_kind_t akind_r;
-    logic             asup_r, aseg_lin_r;
+    logic             asup_r, aseg_lin_r, adbg_r;
     logic [2:0]       aseg_r;
     logic [31:0]      alin_r, aoff_r;
     logic [3:0]       abytes_r, aidx_r, achunk_r;
@@ -763,6 +764,7 @@ module z486_mmu_arb (
             akind_r            <= AUTH_RD;
             asup_r             <= 1'b0;
             aseg_lin_r         <= 1'b0;
+            adbg_r             <= 1'b0;
             aseg_r             <= 3'd0;
             assel_hi_r         <= 14'd0;
             asflags_r          <= 16'd0;
@@ -897,6 +899,7 @@ module z486_mmu_arb (
                         akind_r    <= auth_kind;
                         asup_r     <= auth_supervisor;
                         aseg_lin_r <= auth_seg_linear;
+                        adbg_r     <= !auth_seg_linear || auth_stack_push;
                         aseg_r     <= auth_seg;
                         assel_hi_r  <= segs[auth_seg].sel[15:2];
                         asflags_r   <= segs[auth_seg].flags;
@@ -924,6 +927,7 @@ module z486_mmu_arb (
                         // Direct MS_CHUNK_REQ launch for pre-translated single-DW VGA/full-buffer stores (-2c per VGA store!)
                         akind_r    <= AUTH_WR;
                         aseg_lin_r <= 1'b1;
+                        adbg_r     <= 1'b0;
                         abytes_r   <= e_pre_bytes;
                         awdata_r   <= {32'd0, e_pre_wdata};
                         ardata_r   <= 64'd0;
@@ -936,6 +940,7 @@ module z486_mmu_arb (
                         // Direct pre-translated MS_CHUNK_REQ launch from pure E-stage FFs
                         akind_r    <= AUTH_RD;
                         aseg_lin_r <= 1'b1;
+                        adbg_r     <= 1'b0;
                         abytes_r   <= e_pre_bytes;
                         ardata_r   <= 64'd0;
                         alin_r     <= e_pre_lin;
@@ -1095,7 +1100,7 @@ module z486_mmu_arb (
                     if (dcache_req_accepted) begin
                         if (akind_r == AUTH_WR) begin
                             if ((aidx_r + {1'b0, cur_chunk_len}) >= abytes_r) begin
-                                if (!aseg_lin_r) begin
+                                if (adbg_r) begin
                                     dbg_match_r <= dbg_match_r | dbg_hits_comb;
                                     if ((dbg_hits_comb & dr7_en_mask) != 4'd0) dbg_trap_r <= 1'b1;
                                 end
@@ -1111,7 +1116,7 @@ module z486_mmu_arb (
                         end else if (dcache_read_complete) begin
                             ardata_r <= chunk_rd_merged;
                             if ((aidx_r + {1'b0, cur_chunk_len}) >= abytes_r) begin
-                                if (!aseg_lin_r) begin
+                                if (adbg_r) begin
                                     dbg_match_r <= dbg_match_r | dbg_hits_comb;
                                     if ((dbg_hits_comb & dr7_en_mask) != 4'd0) dbg_trap_r <= 1'b1;
                                 end
@@ -1130,7 +1135,7 @@ module z486_mmu_arb (
                     if (dcache_read_complete) begin
                         ardata_r <= chunk_rd_merged;
                         if ((aidx_r + achunk_r) >= abytes_r) begin
-                            if (!aseg_lin_r) begin
+                            if (adbg_r) begin
                                 dbg_match_r <= dbg_match_r | dbg_hits_comb;
                                 if ((dbg_hits_comb & dr7_en_mask) != 4'd0) dbg_trap_r <= 1'b1;
                             end
