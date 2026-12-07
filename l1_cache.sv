@@ -83,6 +83,13 @@ module l1_cache #(
     input  [31:0] snoop_addr,
     input         snoop_valid,
 
+    // Whole-L1 invalidate (INVD/WBINVD, the platform's flush): flush_req is a
+    // one-cycle request; flush_busy is high for the walk and flush_done
+    // pulses once when it completes.
+    input         flush_req,
+    output        flush_busy,
+    output        flush_done,
+
     input         cache_enable
 );
 
@@ -287,8 +294,23 @@ reg [31:0] dout_r;
 reg resp_valid_r;
 reg ready_r;
 
-assign cpu_ready    = ready_r;
-assign cpu_wr_ready = wr_ready_r;
+// Whole-L1 invalidate. The walk clears one set per cycle through the tag
+// RAMs' clear port, independent of the fill FSM: a fill in flight may be
+// blocked on the bus behind the very platform transaction that asked for the
+// flush, so it is marked (fill_killed_r) and never installs instead of being
+// waited out. A registered snoop owns the clear port; the walk yields that
+// cycle. No request is accepted and no VIPT load hits from the request on.
+reg  flush_busy_r;
+reg  flush_done_r;
+reg  [SET_BITS-1:0] flush_set_r;
+reg  fill_killed_r;
+reg  flush_block_d;   // a probe preread in the walk's last cycle resolves after it
+wire flush_block = flush_req || flush_busy_r;
+assign flush_busy = flush_busy_r;
+assign flush_done = flush_done_r;
+
+assign cpu_ready    = ready_r && !flush_block;
+assign cpu_wr_ready = wr_ready_r && !flush_block;
 assign store_patch_addr  = w_addr_r;
 assign store_patch_data  = w_data_r;
 assign store_patch_be    = w_be_r;
@@ -502,6 +524,7 @@ end
 assign vipt_resolve_data = vipt_aligned_data;
 assign vipt_resolve_hit = vipt_resolve_valid && cache_enable &&
                           !shared_resolve && !vipt_fwd_alias && !vipt_rw_hazard &&
+                          !flush_block && !flush_block_d &&
                           // Device pages (z486_pkg::is_device_page): VGA window
                           // A0000-BFFFF and the SVGA linear framebuffer 0F800000.
                           (vipt_resolve_phys_addr[31:17] != 15'h5) &&
@@ -516,14 +539,14 @@ wire vipt_fill_start_now = vipt_resolve_valid && vipt_resolve_fill && cache_enab
                            !shared_resolve && !vipt_fwd_alias &&
                            (vipt_resolve_phys_addr[31:17] != 15'h5) &&
                            (vipt_resolve_phys_addr[31:22] != 10'h03E) &&
-                           !(|vipt_hit_vec) && !probe_in_fill_r &&
+                           !(|vipt_hit_vec) && !probe_in_fill_r && !flush_block && !flush_block_d &&
                            (state == S_IDLE) && ready_r && !cpu_valid;
 assign vipt_fill_start = vipt_fill_start_now;
 assign vipt_fill_resp_valid = fill_resp_valid_r;
 assign vipt_fill_resp_data = dout_r;
 wire ready_when_idle = !reset;
-wire accept_rd = cpu_valid && !cpu_write && ready_r && (state == S_IDLE) && !reset;
-wire accept_wr = cpu_valid && cpu_write && wr_ready_r;
+wire accept_rd = cpu_valid && !cpu_write && ready_r && (state == S_IDLE) && !reset && !flush_block;
+wire accept_wr = cpu_valid && cpu_write && wr_ready_r && !flush_block;
 wire [29:0] req_addr_dw = req_addr_r[31:2];
 wire [29:0] fill_addr_dw = {req_addr_r[31:4], fill_count};
 // The fill's last dword: the one before its first (word 0 unless wrapping).
@@ -745,10 +768,11 @@ always_ff @(posedge clk)
 // written from the snoop, reset-init, and fill branches of the cache FSM.
 wire tag_fill_write = (state == S_FILL) &&
                       (mem_resp_valid || wide_fill_install) &&
-                      fill_last_word;
-wire tag_clear_all = (state == S_RESET_INIT) || snoop_valid_r;
-wire [SET_BITS-1:0] tag_clear_set = (state == S_RESET_INIT) ?
-                                    init_set : snoop_set_r;
+                      fill_last_word && !flush_block && !fill_killed_r;
+wire flush_sweep_w = flush_busy_r && !snoop_valid_r && (state != S_RESET_INIT);
+wire tag_clear_all = (state == S_RESET_INIT) || snoop_valid_r || flush_sweep_w;
+wire [SET_BITS-1:0] tag_clear_set = (state == S_RESET_INIT) ? init_set :
+                                    snoop_valid_r ? snoop_set_r : flush_set_r;
 wire [TAG_RAM_BITS-1:0] tag_fill_entry =
     {{(TAG_RAM_BITS-TAG_BITS-1){1'b0}}, 1'b1, fill_tag};
 wire tag_fill_way0 = tag_fill_write && (fill_way == 2'd0);
@@ -1119,6 +1143,39 @@ always_ff @(posedge clk) begin
 
             default: state <= S_IDLE;
         endcase
+    end
+end
+
+// The walk: one set per cycle, waiting for the reset walk and yielding to a
+// registered snoop (which clears another set that cycle).
+always_ff @(posedge clk) begin
+    if (reset) begin
+        flush_busy_r  <= 1'b0;
+        flush_done_r  <= 1'b0;
+        flush_set_r   <= {SET_BITS{1'b0}};
+        fill_killed_r <= 1'b0;
+        flush_block_d <= 1'b0;
+    end else begin
+        flush_done_r <= 1'b0;
+        flush_block_d <= flush_block;
+        if (!flush_busy_r) begin
+            if (flush_req) begin
+                flush_busy_r <= 1'b1;
+                flush_set_r  <= {SET_BITS{1'b0}};
+            end
+        end else if (flush_sweep_w) begin
+            if (flush_set_r == LAST_SET) begin
+                flush_busy_r <= 1'b0;
+                flush_done_r <= 1'b1;
+            end else begin
+                flush_set_r <= flush_set_r + 1'b1;
+            end
+        end
+        // A fill in flight when the flush is asked for never installs.
+        if (state != S_FILL)
+            fill_killed_r <= 1'b0;
+        else if (flush_block)
+            fill_killed_r <= 1'b1;
     end
 end
 

@@ -13,6 +13,9 @@ module z486
     parameter ENABLE_DEVICE_MMIO = 0,
     parameter [31:0] DEVICE_MMIO_MASK = 32'hff00_0000,
     parameter bit ENABLE_HW_DEBUG = 1'b0,
+    // INVD and WBINVD invalidate both L1s (Intel486 PRM: INVD/WBINVD flush the
+    // internal cache) after draining posted stores; 0 = drain only.
+    parameter bit INSN_CACHE_FLUSH = 1'b1,
     // Memory-map template (z486_memmap.svh; the PC-98 map: z486_pc98_preset.svh)
     `Z486_MEMMAP_PARAMS
 )
@@ -51,6 +54,12 @@ module z486
     input              snoop_valid,
 
     input              a20_enable,
+
+    // Whole-L1 invalidate requested by the platform: a held level is one walk
+    // (re-armed when released); busy covers the drain and walk, done pulses once.
+    input              cache_flush,
+    output             cache_flush_busy,
+    output             cache_flush_done,
 
     // Dev menu / speed controls
     input              fast_off_req,
@@ -780,6 +789,10 @@ module z486
         .icache_req_complete               (icache_req_complete),
         .icache_rdata                      (icache_rdata),
         .icache_resp_uncached              (icache_resp_uncached),
+        .cache_flush                       (cache_flush),
+        .cache_flush_insn                  (wbinvd_req_r),
+        .cache_flush_busy                  (cache_flush_busy),
+        .cache_flush_done                  (cache_flush_done),
         .snoop_addr                        (snoop_addr),
         .snoop_valid                       (snoop_valid),
         .addr                              (addr),
@@ -801,6 +814,16 @@ module z486
     logic              tlb_flush_all, tlb_invlpg_valid;
     logic [31:0]       tlb_invlpg_lin;
 
+    // INVD/WBINVD: a one-cycle request on entry to EX_WBINVD_DRN, and the
+    // walk's done kept until the instruction retires.
+    logic         wbinvd_req_r, wbinvd_done_r;
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n) begin
+            wbinvd_done_r      <= 1'b0;
+        end else begin
+            if (ex_state != EX_WBINVD_DRN) wbinvd_done_r <= 1'b0;
+            else if (cache_flush_done)     wbinvd_done_r <= 1'b1;
+        end
     logic              dbg_data_clear;
     wire  [3:0]        dbg_data_match;
     wire               dbg_data_trap_hit;
@@ -2319,7 +2342,8 @@ module z486
                                    (ex_uop.op == OP_SYS_OP && ex_uop.imm15 == SYS_WAIT_FPU);
     wire       cur_is_pm_op      = ex_is_pm_op_r;
     wire       cur_is_aam_op     = (ex_uop.op == OP_BCD && ex_uop.imm15 == BCD_AAM);
-    wire       cur_is_wbinvd     = (ex_uop.op == OP_SYS_OP && ex_uop.imm15 == SYS_WBINVD);
+    wire       cur_is_wbinvd     = (ex_uop.op == OP_SYS_OP &&
+                                    (ex_uop.imm15 == SYS_WBINVD || ex_uop.imm15 == SYS_INVD));
     wire       cur_is_latch_wb   = ex_is_latch_wb_r;
     wire       cur_is_multi_ex   = ex_is_multi_ex_r;
 
@@ -3620,7 +3644,9 @@ module z486
                 ret_br_ind   = 1'b0;
                 ret_force_fl = 1'b1;
                 ret_hlt_next = halted;
-                if (dcache_stores_drained) ret_fire = 1'b1;
+                if (INSN_CACHE_FLUSH ? (wbinvd_done_r || cache_flush_done)
+                                     : dcache_stores_drained)
+                    ret_fire = 1'b1;
             end
 
             default: ;
@@ -3937,7 +3963,8 @@ module z486
                                         (cand_uop_in.op == OP_EVENT_OP && cand_uop_in.imm15 == EVT_SW_INT_PREP) ||
                                         (cand_uop_in.op == OP_FLAGS_CTL && cand_uop_in.imm15 == FCTL_IRET_COMMIT && pe && !vm);
     wire         cand_is_aam_op       = (cand_uop_in.op == OP_BCD && cand_uop_in.imm15 == BCD_AAM);
-    wire         cand_is_wbinvd       = (cand_uop_in.op == OP_SYS_OP && cand_uop_in.imm15 == SYS_WBINVD);
+    wire         cand_is_wbinvd       = (cand_uop_in.op == OP_SYS_OP &&
+                                         (cand_uop_in.imm15 == SYS_WBINVD || cand_uop_in.imm15 == SYS_INVD));
     wire         cand_is_lea          = (cand_uop_in.op == OP_LEA);
     wire         cand_seg_or_sys_op   = (cand_uop_in.op == OP_SEG_LOAD_RM) || cand_is_pm_op ||
                                         (cand_uop_in.op == OP_FLAGS_CTL)   || (cand_uop_in.op == OP_SYS_OP) ||
@@ -4640,6 +4667,7 @@ module z486
             ex_sec_is_second_r <= 1'b0;
             pm_wait_mode_r     <= 2'd0;
             ex_need_cs_flush_r <= 1'b0;
+            wbinvd_req_r       <= 1'b0;
             smc_pending_r      <= 1'b0;
             dr7_any_en_r       <= 1'b0;
             skid_valid         <= 1'b0;
@@ -4718,6 +4746,7 @@ module z486
             logic [3:0] auth_mode;
             logic [2:0] pri_mode;
             logic [1:0] mem_val_mode;
+            wbinvd_req_r <= 1'b0;
             do_dispatch_non_retire = 1'b0;
             rep_ds_keep_c          = rep_ds_valid_r && !dr7_any_en_r && rep_active && !ex_flush_v_r;
             rep_ds_lin_lo_nxt_c    = rep_ds_next_lin_lo_r;
@@ -5435,6 +5464,7 @@ module z486
                 end else if (cur_is_wbinvd) begin
                     ex_need_cs_flush_r <= 1'b1;
                     ex_state           <= EX_WBINVD_DRN;
+                    wbinvd_req_r       <= INSN_CACHE_FLUSH;
                 end else if (cur_is_latch_wb) begin
                     pri_mode        = 3'd5;
                     ex_vipt_match_r <= cur_is_store_mem;

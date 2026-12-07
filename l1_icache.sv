@@ -41,6 +41,12 @@ module l1_icache #(
     input  [31:0] invalidate_addr,
     input         invalidate_valid,
 
+    // Whole-L1 invalidate: a one-cycle request; busy for the walk, done pulses
+    // once when it completes.
+    input         flush_req,
+    output        flush_busy,
+    output        flush_done,
+
     input         cache_enable
 );
 
@@ -132,7 +138,19 @@ reg fill_retry_r;
 reg resp_valid_r;
 reg ready_r;
 
-assign cpu_ready = ready_r;
+// Whole-L1 invalidate: the reset walk's clear port, one set per cycle. No
+// lookup is accepted from the request on, and a fill in flight is read but
+// never installed (fill_uncached_r). The walk overrides a snoop's clear in
+// its cycles: every set is cleared and nothing installs until it ends.
+reg  flush_busy_r;
+reg  flush_done_r;
+reg  [SET_BITS-1:0] flush_set_r;
+wire flush_block = flush_req || flush_busy_r;
+wire flush_sweep_w = flush_busy_r && (state != S_RESET_INIT);
+assign flush_busy = flush_busy_r;
+assign flush_done = flush_done_r;
+
+assign cpu_ready = ready_r && !flush_block;
 
 function automatic [1:0] way_encode(input [3:0] hit_vec);
 begin
@@ -206,7 +224,7 @@ wire lookup_snoop_conflict = req_snoop_conflict_r || patch_queue_busy ||
     (snoop_valid_r && (snoop_tag_r == req_tag_r) && (snoop_set_r == req_set_r)) ||
     (patch_valid && (patch_tag == req_tag_r) && (patch_set == req_set_r));
 wire lookup_hit_usable = lookup_hit && !lookup_snoop_conflict;
-wire can_accept_cpu = (state == S_IDLE) && !reset;
+wire can_accept_cpu = (state == S_IDLE) && !reset && !flush_block;
 wire accept_cpu = cpu_valid && ready_r && can_accept_cpu;
 wire lookup_read_hit_now = (state == S_LOOKUP) &&
                            !req_uncacheable_r && lookup_hit_usable;
@@ -237,7 +255,8 @@ wire fill_need_retry = fill_retry_r || mid_fill_snoop_hit;
 wire wide_fast_commit = mem_line_resp_valid && !fill_need_retry;
 wire word_fill_commit = !mem_line_resp_valid && mem_resp_valid && !fill_need_retry &&
                         (fill_count == {WORD_OFFSET_BITS{1'b1}});
-wire tag_reset_write = (state == S_RESET_INIT);
+wire tag_reset_write = (state == S_RESET_INIT) || flush_sweep_w;
+wire [SET_BITS-1:0] tag_reset_set = (state == S_RESET_INIT) ? init_set : flush_set_r;
 wire tag_fill_write = (state == S_FILL) && (wide_fast_commit || word_fill_commit);
 wire [TAG_RAM_BITS-1:0] tag_fill_entry =
     {{(TAG_RAM_BITS-TAG_BITS-1){1'b0}}, 1'b1, fill_tag};
@@ -259,7 +278,7 @@ wire snoop_way_collision =
     ((fill_way == 2'd1) && tag_snoop_match1) ||
     ((fill_way == 2'd2) && tag_snoop_match2) ||
     ((fill_way == 2'd3) && tag_snoop_match3);
-wire fill_install_allowed = !fill_uncached_r && !live_snoop_fill_conflict &&
+wire fill_install_allowed = !fill_uncached_r && !flush_block && !live_snoop_fill_conflict &&
                             !registered_snoop_fill_conflict && !snoop_way_collision;
 wire data_fill_write = tag_fill_write && fill_install_allowed;
 
@@ -322,10 +341,10 @@ always_ff @(posedge clk) begin
     // way RAMs together.  Snoop invalidation always has priority on a way;
     // fill_install_allowed suppresses same-way fills via snoop_way_collision.
     if (tag_reset_write) begin
-        tag_way0[init_set] <= '0;
-        tag_way1[init_set] <= '0;
-        tag_way2[init_set] <= '0;
-        tag_way3[init_set] <= '0;
+        tag_way0[tag_reset_set] <= '0;
+        tag_way1[tag_reset_set] <= '0;
+        tag_way2[tag_reset_set] <= '0;
+        tag_way3[tag_reset_set] <= '0;
     end else begin
         if (tag_snoop_match0)
             tag_way0[snoop_set_r] <= '0;
@@ -375,6 +394,10 @@ always_ff @(posedge clk) begin
 
         if (mem_valid_r && mem_ready)
             mem_valid_r <= 1'b0;
+
+        // A fill in flight when a flush is asked for is read, not installed.
+        if ((state == S_FILL) && flush_block)
+            fill_uncached_r <= 1'b1;
 
         case (state)
             S_RESET_INIT: begin
@@ -463,6 +486,30 @@ always_ff @(posedge clk) begin
 
             default: state <= S_IDLE;
         endcase
+    end
+end
+
+// The walk: one set per cycle, after the reset walk.
+always_ff @(posedge clk) begin
+    if (reset) begin
+        flush_busy_r <= 1'b0;
+        flush_done_r <= 1'b0;
+        flush_set_r  <= {SET_BITS{1'b0}};
+    end else begin
+        flush_done_r <= 1'b0;
+        if (!flush_busy_r) begin
+            if (flush_req) begin
+                flush_busy_r <= 1'b1;
+                flush_set_r  <= {SET_BITS{1'b0}};
+            end
+        end else if (flush_sweep_w) begin
+            if (flush_set_r == LAST_SET) begin
+                flush_busy_r <= 1'b0;
+                flush_done_r <= 1'b1;
+            end else begin
+                flush_set_r <= flush_set_r + 1'b1;
+            end
+        end
     end
 end
 
