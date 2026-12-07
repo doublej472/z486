@@ -301,6 +301,25 @@ module z486_mmu_arb (
     wire  [31:0] pw_mem_addr, pw_mem_wdata;
     logic        pw_mem_ready;
 
+    // A TLB flush (MOV CR3, CR0.PG/WP change, INVLPG) while a walk is in flight
+    // voids the walk: it read the old tables. Its result is neither installed
+    // nor used; the owner re-issues it.
+    logic        pw_busy_r, pw_stale_r;
+    wire         pw_stale_now = pw_stale_r || ((tlb_flush_all || tlb_invlpg_valid) && (pw_busy_r || pw_walk_req));
+    wire         pw_done_ok   = pw_done && !pw_stale_now;
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            pw_busy_r  <= 1'b0;
+            pw_stale_r <= 1'b0;
+        end else if (pw_done) begin
+            pw_busy_r  <= 1'b0;
+            pw_stale_r <= 1'b0;
+        end else begin
+            if (pw_walk_req) pw_busy_r <= 1'b1;
+            if (pw_stale_now) pw_stale_r <= 1'b1;
+        end
+    end
+
     paging_tlb u_tlb (
         .clk                  (clk),
         .reset_n              (reset_n),
@@ -325,7 +344,7 @@ module z486_mmu_arb (
         .vipt_refill_writable (vipt_refill_w),
         .vipt_refill_user     (vipt_refill_u),
         .vipt_refill_dirty    (vipt_refill_d),
-        .update_valid         (pw_done && !pw_fault),
+        .update_valid         (pw_done_ok && !pw_fault),
         .update_vpn           (pw_lin_addr[31:12]),
         .update_pfn           (pw_pfn),
         .update_writable      (pw_writable),
@@ -810,7 +829,7 @@ module z486_mmu_arb (
                         wr_tlb_vga[wr_tlb_repl] <= tlb_is_vga_mem;
                         wr_tlb_repl             <= ~wr_tlb_repl;
                     end
-                end else if ((mstate == MS_WALK_P0) && pw_done && !pw_fault && pw_writable && pw_dirty) begin
+                end else if ((mstate == MS_WALK_P0) && pw_done_ok && !pw_fault && pw_writable && pw_dirty) begin
                     if (!(wr_tlb_v[0] && wr_tlb_vpn[0] == alin_r[31:12]) &&
                         !(wr_tlb_v[1] && wr_tlb_vpn[1] == alin_r[31:12])) begin
                         logic [31:0] pa_w;
@@ -834,7 +853,7 @@ module z486_mmu_arb (
                         itlb_u[itlb_repl]   <= tlb_user;
                         itlb_repl           <= ~itlb_repl;
                     end
-                end else if ((mstate == MS_IC_WALK) && pw_done && !pw_fault) begin
+                end else if ((mstate == MS_IC_WALK) && pw_done_ok && !pw_fault) begin
                     if (!(itlb_v[0] && itlb_vpn[0] == ic_lin_r[31:12]) &&
                         !(itlb_v[1] && itlb_vpn[1] == ic_lin_r[31:12])) begin
                         itlb_v[itlb_repl]   <= 1'b1;
@@ -1011,7 +1030,9 @@ module z486_mmu_arb (
                 end
 
                 MS_WALK_P0: begin
-                    if (pw_done) begin
+                    if (pw_done && pw_stale_now) begin
+                        pw_walk_req <= 1'b1;
+                    end else if (pw_done) begin
                         if (pw_fault) begin
                             auth_done          <= 1'b1;
                             auth_fault         <= 1'b1;
@@ -1079,7 +1100,9 @@ module z486_mmu_arb (
                 end
 
                 MS_WALK_P1: begin
-                    if (pw_done) begin
+                    if (pw_done && pw_stale_now) begin
+                        pw_walk_req <= 1'b1;
+                    end else if (pw_done) begin
                         if (pw_fault) begin
                             auth_done          <= 1'b1;
                             auth_fault         <= 1'b1;
@@ -1239,7 +1262,9 @@ module z486_mmu_arb (
                 end
 
                 MS_IC_WALK: begin
-                    if (pw_done) begin
+                    if (pw_done && pw_stale_now) begin
+                        pw_walk_req <= 1'b1;
+                    end else if (pw_done) begin
                         if (pw_fault) begin
                             pf_ic_done_r   <= 1'b1;
                             pf_ic_pfault_r <= 1'b1;
