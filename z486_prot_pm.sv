@@ -1987,7 +1987,7 @@ module z486_prot_pm (
                         logic [1:0]  iopl;
                         logic [15:0] idt_err;
                         iopl    = eflags_in[13:12];
-                        idt_err = {5'd0, v_vec, 2'b10, !is_soft};
+                        idt_err = {5'd0, v_vec, 2'b01, !is_soft};
                         if (vm_now && (v_kind == 2'd2) && (iopl < 2'd3)) begin
                             latch_fault(8'd13, 1'b1, 16'd0);
                         end else if ({5'd0, v_vec, 3'b111} > idtr_limit_in) begin
@@ -2039,7 +2039,7 @@ module z486_prot_pm (
                         logic [15:0] idt_err;
                         gd      = parse_desc(cur_dlo, pm_mem_rdata[31:0]);
                         is_soft = (v_kind == 2'd2) || (v_kind == 2'd3);
-                        idt_err = {5'd0, v_vec, 2'b10, v_ext};
+                        idt_err = {5'd0, v_vec, 2'b01, v_ext};
 
                         if (is_soft && (gd.dpl < cpl_eff)) begin
                             latch_fault(8'd13, 1'b1, {5'd0, v_vec, 3'b010}); // I=1, EXT=0
