@@ -2521,11 +2521,12 @@ module z486
                             core_do_fault_c = 1'b1; core_fast_fault_c = 1'b1; core_fvec_c = 8'd13; core_fherr_c = 1'b1;
                         end else begin
                             wmask_v = 32'h0000_4DD5;
-                            if (ex_sz_r == 2'd2) wmask_v = wmask_v | 32'h0005_0000;
+                            // POPF/POPFD never load RF: it is cleared (Intel486 PRM / SDM vol. 2 POPF)
+                            if (ex_sz_r == 2'd2) wmask_v = wmask_v | 32'h0004_0000;
                             if (!pe || (cpl == 2'd0 && !vm)) wmask_v = wmask_v | 32'h0000_3000;
                             if (!pe || (vm ? (iopl_v == 2'd3) : (cpl <= iopl_v))) wmask_v = wmask_v | 32'h0000_0200;
                             if (ex_sz_r == 2'd1) wmask_v = wmask_v & 32'h0000_FFFF;
-                            core_efl_c = (EFLAGS & ~wmask_v) | (cur_src_a & wmask_v) | EFL_FIXED;
+                            core_efl_c = ((EFLAGS & ~wmask_v) | (cur_src_a & wmask_v) | EFL_FIXED) & ~32'h0001_0000;
                         end
                     end
                     FCTL_IRET_COMMIT: begin
