@@ -182,7 +182,11 @@ wire [1:0] icache_req_class = TEMPLATE ? map_class(icache_req_phys_addr_raw, ica
 // The uncached bit is the OR of the class bits (CACHEABLE is 2'd0): Quartus 17.0
 // built `!= CACHEABLE` on a 2-bit class as `!= NO_ALLOC` (old fork 46e0d7a..,
 // tests/equiv/cls_uncached_reduce.v there).
-assign dcache_req_is_uncached = dcache_req_is_vga_mem || (|dcache_req_class);
+// With windows the class alone routes the request: the paging unit's device
+// bit only keeps a page off the posted-store and VIPT paths, and is set for
+// pages the live class may find cacheable (window 0 closed, an A20 alias), so
+// routing on it would write around a valid L1 line.
+assign dcache_req_is_uncached = TEMPLATE ? (|dcache_req_class) : dcache_req_is_vga_mem;
 assign dcache_req_is_direct = TEMPLATE && (dcache_req_class == Z486_CACHE_DIRECT);
 assign dcache_req_unordered = TEMPLATE
     ? (VGA_ENABLE && z486_addr_in_window(VGA_PRE_WRAP ? dcache_req_phys_addr_raw
