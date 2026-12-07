@@ -179,6 +179,32 @@ module tb_protected_mode #(
     int       nmi_pulse_cycles = 1;
     int       nmi_hold_count   = 0;
     reg       inta_first       = 0;
+    // A PIC whose INTR goes low at the acknowledge and comes back almost at
+    // once (an 8259 raises INT again as soon as a higher-priority request
+    // arrives).  +intr_rerequest=N makes the next N second INTA cycles drop
+    // INTR for only +intr_regap=G cycles (G=0: INTR stays asserted through the
+    // acknowledge); a 486 samples INTR as a level at every instruction
+    // boundary, so each request must be acknowledged in its turn.
+    // +intr_drop_delay=D: a slow PIC keeps INTR asserted for D cycles after the
+    // second INTA (the stale level of the request just acknowledged).
+    int unsigned intr_rerequest   = 0;
+    int unsigned intr_regap       = 0;
+    int unsigned intr_regap_count = 0;
+    int unsigned intr_drop_delay  = 0;
+    int unsigned intr_drop_count  = 0;
+    // INTR pulse port (0xD0): bits 31:16 delay, bits 15:0 width, in cycles.
+    // INTR rises after the delay and falls after the width unless an
+    // acknowledge drops it first: a request the device withdraws on its own.
+    int unsigned intr_pulse_wait  = 0;
+    int unsigned intr_pulse_width = 0;
+    initial begin
+        void'($value$plusargs("intr_drop_delay=%d", intr_drop_delay));
+        void'($value$plusargs("intr_rerequest=%d", intr_rerequest));
+        void'($value$plusargs("intr_regap=%d", intr_regap));
+    end
+    // External write (0xC4 address, 0xC8 data): a DMA write into the RAM
+    // model behind the caches, with no snoop.
+    reg [31:0] dma_poke_addr = 32'd0;
     reg       inta_resp_pending = 0;
     reg [31:0] inta_resp_data  = 32'd0;
 
@@ -196,6 +222,22 @@ module tb_protected_mode #(
     always @(posedge clk) begin
         ready      <= !rd_busy;
         resp_valid <= 1'b0;
+
+        if (intr_pulse_wait > 0) begin
+            intr_pulse_wait <= intr_pulse_wait - 1;
+            if (intr_pulse_wait == 1) begin
+                intr            <= 1'b1;
+                intr_drop_count <= intr_pulse_width;
+            end
+        end
+        if (intr_drop_count > 0) begin
+            intr_drop_count <= intr_drop_count - 1;
+            if (intr_drop_count == 1) intr <= 1'b0;
+        end
+        if (intr_regap_count > 0) begin
+            intr_regap_count <= intr_regap_count - 1;
+            if (intr_regap_count == 1) intr <= 1'b1;
+        end
 
         if (inta_resp_pending) begin
             resp_valid        <= 1'b1;
@@ -231,7 +273,16 @@ module tb_protected_mode #(
                 end else begin
                     inta_first     <= 1'b0;
                     inta_resp_data <= {24'd0, intr_vector};
-                    intr           <= 1'b0;
+                    if (intr_rerequest > 0) begin
+                        intr_rerequest <= intr_rerequest - 1;
+                        if (intr_regap > 0) begin
+                            intr             <= 1'b0;
+                            intr_regap_count <= intr_regap;
+                        end
+                    end else if (intr_drop_delay > 0)
+                        intr_drop_count <= intr_drop_delay;
+                    else
+                        intr           <= 1'b0;
                 end
             end else if (!write) begin
                 logic [7:0] bl;
@@ -295,6 +346,23 @@ module tb_protected_mode #(
                         end
                     end else if (port == 16'h00E4) begin
                         test_data <= dout;
+                    end else if (port == 16'h00C4) begin
+                        dma_poke_addr <= dout;
+                    end else if (port == 16'h00C8) begin
+                        if (dma_poke_addr + 4 <= MEM_SIZE) begin
+                            if (be[0]) mem[dma_poke_addr+0] <= dout[7:0];
+                            if (be[1]) mem[dma_poke_addr+1] <= dout[15:8];
+                            if (be[2]) mem[dma_poke_addr+2] <= dout[23:16];
+                            if (be[3]) mem[dma_poke_addr+3] <= dout[31:24];
+                        end
+                    end else if (port == 16'h00D0) begin
+                        if (dout[31:16] == 16'd0) begin
+                            intr            <= 1'b1;
+                            intr_drop_count <= (dout[15:0] == 16'd0) ? 1 : 32'(dout[15:0]);
+                        end else begin
+                            intr_pulse_wait <= 32'(dout[31:16]);
+                        end
+                        intr_pulse_width <= (dout[15:0] == 16'd0) ? 1 : 32'(dout[15:0]);
                     end else if (port == 16'h00DC) begin
                         bench_uops <= dout;
                     end else if (port == 16'h00E8) begin
