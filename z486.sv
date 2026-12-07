@@ -3731,7 +3731,9 @@ module z486
             gdtr_base      <= 32'd0;
             gdtr_limit     <= 16'hFFFF;
             idtr_base      <= 32'd0;
-            idtr_limit     <= 16'h03FF;
+            // A PC-9821Xe10 (i486DX2) reads IDTR FFFF:00000000 with no LIDT on
+            // its boot path; the Intel486 PRM Table 10-1 lists 03FFh.
+            idtr_limit     <= 16'hFFFF;
             cpl            <= 2'd0;
             halted         <= 1'b0;
             dbg_first_done <= 1'b0;
