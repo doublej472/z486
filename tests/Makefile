@@ -403,3 +403,32 @@ help:
 	@echo "  make dhrystone             - Run Dhrystone benchmark"
 	@echo "  make clean                 - Remove build artifacts"
 	@echo "  make help                  - Show this help message"
+
+# ---- Unit benches carried from the fork ------------------------------------
+JOBS ?= 4
+UNIT_VFLAGS := --timing -Wall -Wno-fatal -Wno-UNOPTFLAT -Wno-SYNCASYNCNET \
+	--binary -O3 -j $(JOBS) -I$(Z486_DIR) -CFLAGS "-std=c++14 -O3"
+
+obj_dir/Vtb_reset_dtr: $(RTL_SRCS) $(RTL_DEPS) tb_reset_dtr.sv
+	cp -f $(Z486_DIR)/*.hex .
+	$(VERILATOR) --binary --timing -Wno-fatal -Wno-UNOPTFLAT -j $(JOBS) -I$(Z486_DIR) -I$(X87_DIR) \
+		-DZ486_ROM_DIR='"$(abspath $(Z486_DIR))"' --top-module tb_reset_dtr $(RTL_SRCS) tb_reset_dtr.sv
+
+obj_dir_reset_sweep/Vtb_reset_sweep: $(RTL_SRCS) $(RTL_DEPS) tb_reset_sweep.sv sim_main_reset_sweep.cpp
+	cp -f $(Z486_DIR)/*.hex .
+	$(VERILATOR) --timing -Wall -Wno-fatal -Wno-UNOPTFLAT -Wno-SYNCASYNCNET \
+		-O3 -j $(JOBS) -I$(Z486_DIR) -I$(X87_DIR) -I$(X87_REF_DIR) \
+		-DZ486_ROM_DIR='"$(abspath $(Z486_DIR))"' \
+		--Mdir obj_dir_reset_sweep --top-module tb_reset_sweep --cc --exe --build \
+		-CFLAGS "-std=c++14 -O3 -DVL_USER_STOP -DVL_USER_FATAL" \
+		tb_reset_sweep.sv sim_main_reset_sweep.cpp $(RTL_SRCS)
+
+.PHONY: test-reset-dtr test-reset-sweep
+test-reset-dtr: obj_dir/Vtb_reset_dtr
+	./obj_dir/Vtb_reset_dtr
+test-reset-sweep: obj_dir_reset_sweep/Vtb_reset_sweep
+	@rc=0; ./obj_dir_reset_sweep/Vtb_reset_sweep > obj_dir_reset_sweep/z486_reset_sweep.out 2>&1 || rc=$$?; \
+	grep -v -e '%Fatal' -e 'Verilog $$stop' -e '%Warning: ignoring' \
+		obj_dir_reset_sweep/z486_reset_sweep.out || true; \
+	if [ $$rc -ne 0 ] || ! grep -q "TB_RESET_SWEEP: PASS" obj_dir_reset_sweep/z486_reset_sweep.out; then \
+		echo "reset-at-cycle sweep FAIL (exit $$rc)"; exit 1; fi
