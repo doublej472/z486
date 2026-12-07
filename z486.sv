@@ -4530,6 +4530,9 @@ module z486
                 if (core_sti_inhibit_c) begin
                     inhibit_irq <= 1'b1;
                 end
+                if (ex_uop.op == OP_FLAGS_CTL && ex_uop.imm15 == FCTL_IRET_COMMIT) begin
+                    nmi_blocked <= 1'b0;
+                end
                 case (ex_uop.op)
                     OP_SEG_LOAD_RM: begin
                         sidx_rm_c = (ex_uop.dst >= REG_ES && ex_uop.dst <= REG_GS)
