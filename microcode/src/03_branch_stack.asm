@@ -146,7 +146,7 @@ ms_enter_push_fp:
     PUSH.OPSZ(T2)
 ms_enter_alloc:
     TMPA := SUB.SASZ(ESP, M_IMM)
-    PROBE_W.8([SS:TMPA])
+    PROBE_W.OPSZ([SS:TMPA])
     ESP := MOV.SASZ(TMPA)
     [EOM] EBP := MOV.OPSZ(T2)
 
