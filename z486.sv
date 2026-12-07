@@ -2569,7 +2569,8 @@ module z486
                     SYS_MOV_TO_CR: begin
                         core_sup_wb_c = 1'b1;
                         if (cidx == 3'd0) begin
-                            if (cur_src_a[31] && !cur_src_a[0]) begin
+                            // PG without PE, and NW without CD (Intel486 PRM 4.1.1), are #GP(0)
+                            if ((cur_src_a[31] && !cur_src_a[0]) || (cur_src_a[29] && !cur_src_a[30])) begin
                                 core_do_fault_c = 1'b1; core_fast_fault_c = 1'b1; core_fvec_c = 8'd13; core_fherr_c = 1'b1;
                             end else begin
                                 core_force_fl_c = 1'b1;
