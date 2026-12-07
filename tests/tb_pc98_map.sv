@@ -863,6 +863,24 @@ module tb_pc98_map;
         check_int("A20-off read wraps to the low 20 bits", a20off_fill_n, 1);
         check_int("A20-off wrapped read is a cacheable line fill", a20off_single_n, 0);
 
+        // Phase 4b: with A20 off a store to 0x0010_5000 is a store to the
+        // cached line at 0x0000_5000 (one physical cell, Xe10 A20MAP): the
+        // next load of 0x0000_5000 must return it.
+        clear_counts();
+        a20_enable = 1'b1;
+        prog_pc = 0;
+        emit_out_al(8'hF0);                           // A20 off
+        emit_load_eax(A20_WRAP);                      // cache the line at 0x5000
+        emit_store_imm(A20_RAW, 32'h1357_2468);       // aliased store
+        emit_load_eax(A20_WRAP);
+        emit_store_eax(32'h0000_6000);
+        emit_out_al(8'hF4);                           // A20 on again
+        emit_hlt();
+        core_reset(32'h0);
+        run_to_hlt("A20 alias store");
+        check_int("A20-off aliased store reaches the cached line",
+                  {mem[32'h6003], mem[32'h6002], mem[32'h6001], mem[32'h6000]}, 32'h1357_2468);
+
         // Phase 5: instruction fetch from NO_ALLOC (pass-through, no install).
         clear_counts();
         win0_unmapped = 1'b1;
