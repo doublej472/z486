@@ -104,7 +104,7 @@
 ; =============================================================================
 
 ms_x87_m64:
-    SYS_OP(SYS_WAIT_FPU)
+    [X87] SYS_OP(SYS_WAIT_FPU)
     TMPA := EA_CALC.ASZ()
     T0 := MOV.32([TMPA])
     TMPA := ADD.ASZ(TMPA, #4)
@@ -112,7 +112,7 @@ ms_x87_m64:
     [X87, EOM] X87_DISPATCH(T0, T1, X87_CMD)
 
 ms_x87_m80:
-    SYS_OP(SYS_WAIT_FPU)
+    [X87] SYS_OP(SYS_WAIT_FPU)
     TMPA := EA_CALC.ASZ()
     T0 := MOV.32([TMPA])
     TMPA := ADD.ASZ(TMPA, #4)
