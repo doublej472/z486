@@ -5767,7 +5767,7 @@ module z486
                 esi0               <= gm[6];
                 edi0               <= gm[7];
                 ecx0               <= gm[1];
-                trap_armed         <= EFLAGS[EFL_BIT_TF] && !inhibit_tf;
+                trap_armed         <= EFLAGS[EFL_BIT_TF];
                 inhibit_irq        <= 1'b0;
                 inhibit_tf         <= 1'b0;
                 branched_this_insn <= 1'b0;
