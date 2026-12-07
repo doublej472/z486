@@ -2274,6 +2274,7 @@ module z486
     logic [15:0] core_ferr_c;
     logic        core_loop_we_ecx_c;
     logic        core_sti_inhibit_c;
+    logic        core_gd_c;
 
     always_comb begin
         logic [31:0] ea_v, bit_adj, cnt_v, tgt_v, wmask_v, ncr0, acc_v;
@@ -2312,6 +2313,7 @@ module z486
         core_loop_we_ecx_c    = 1'b0;
         core_loop_ncnt_c      = 32'd0;
         core_sti_inhibit_c    = 1'b0;
+        core_gd_c             = 1'b0;
 
         // Pre-registered EA from D2->EX / MSROM->EX (zero EX1 calc_ea_fn instance!)
         ea_v = cur_mem_off;
@@ -2576,14 +2578,20 @@ module z486
                             core_do_fault_c = 1'b1; core_fast_fault_c = 1'b1; core_fvec_c = 8'd6;
                         end
                     end
-                    SYS_MOV_FROM_DR: begin
-                        case (cidx)
-                            3'd0, 3'd1, 3'd2, 3'd3: core_res_c = DR03[cidx[1:0]];
-                            3'd4, 3'd6:             core_res_c = DR6;
-                            default:                core_res_c = DR7;
-                        endcase
+                    SYS_MOV_FROM_DR, SYS_MOV_TO_DR: begin
+                        // DR7.GD: any DR access is a #DB fault (Intel486 PRM 11.2.2, 11.3.1.3)
+                        if (DR7[13]) begin
+                            core_do_fault_c = 1'b1; core_fast_fault_c = 1'b1; core_fvec_c = 8'd1; core_gd_c = 1'b1;
+                        end else if (ex_uop.imm15 == SYS_MOV_TO_DR) begin
+                            core_sup_wb_c = 1'b1;
+                        end else begin
+                            case (cidx)
+                                3'd0, 3'd1, 3'd2, 3'd3: core_res_c = DR03[cidx[1:0]];
+                                3'd4, 3'd6:             core_res_c = DR6;
+                                default:                core_res_c = DR7;
+                            endcase
+                        end
                     end
-                    SYS_MOV_TO_DR: core_sup_wb_c = 1'b1;
                     SYS_MOV_FROM_TR: begin
                         if (cidx < 3'd3) begin core_do_fault_c = 1'b1; core_fast_fault_c = 1'b1; core_fvec_c = 8'd6; end
                         else core_res_c = 32'd0;
@@ -4440,6 +4448,10 @@ module z486
                     ex_need_cs_flush_r <= 1'b1;
                     ex_state           <= EX_WBINVD_DRN;
                 end else if (core_fast_fault_c) begin
+                    if (core_gd_c) begin
+                        DR6     <= DR6 | 32'h0000_2000;
+                        DR7[13] <= 1'b0;
+                    end
                     start_fault0_task(core_fvec_c, core_fherr_c);
                 end else if (cur_is_latch_wb) begin
                     pri_mode        = 3'd5;
