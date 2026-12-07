@@ -133,7 +133,8 @@ module z486_decoder (
                 endcase
             end
             ea_ext = 3'd0;
-            if (b_mrm[7:6] != 2'd3) begin
+            // MOV to/from CR/DR/TR (0F 20-27) ignore mod: always the register form (Intel SDM vol. 2, MOV)
+            if (b_mrm[7:6] != 2'd3 && !(pfx_0f && (b_opc[7:3] == 5'b0010_0))) begin
                 if (asz32) begin
                     if (b_mrm[2:0] == 3'd4) begin
                         if ((b_mrm[7:6] == 2'd0 && b_sib[2:0] == 3'd5) || (b_mrm[7:6] == 2'd2)) ea_ext = 3'd5;
@@ -318,7 +319,7 @@ module z486_decoder (
         sop        = b0_is_pfx_w ? sop1 : sop0;
         raw_need_0 = fast_raw_need_fn(sop0, p0f0, osz0, asz0, 4'd1, ibuf_bytes[0], ibuf_bytes[1], ibuf_bytes[2]);
         raw_need_1 = fast_raw_need_fn(sop1, p0f1, osz1, asz1, 4'd2, ibuf_bytes[1], ibuf_bytes[2], ibuf_bytes[3]);
-        mrm   = w[1];
+        mrm   = (cur_0f_fast && (opc[7:3] == 5'b0010_0)) ? {2'b11, w[1][5:0]} : w[1];
         mod_f = mrm[7:6];
         reg_f = mrm[5:3];
         rm_f  = mrm[2:0];
