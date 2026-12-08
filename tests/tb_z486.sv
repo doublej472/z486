@@ -166,6 +166,11 @@ module tb_z486 #(
             k = 0;
             while (k < 64 &&
                    (dut.memory_inst.cache_unit_inst.dcache_inst.storeq_count != 0 ||
+                    // A CR0.NW=1 store is queued from S_NW_WRITE, two cycles
+                    // after its S_LOOKUP: wait until it reaches the queue.
+                    (dut.memory_inst.cache_unit_inst.dcache_inst.state == 3'd2 &&
+                     dut.memory_inst.cache_unit_inst.dcache_inst.req_write_r) ||
+                    dut.memory_inst.cache_unit_inst.dcache_inst.state == 3'd5 ||
                     dut.memory_inst.cache_unit_inst.dcache_inst.storeq_draining ||
                     dut.memory_inst.cache_unit_inst.dcache_inst.mem_valid_r ||
                     dut.memory_inst.bus_unit_inst.dcache_direct_req ||
