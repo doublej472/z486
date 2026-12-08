@@ -20,6 +20,7 @@ module paging_tlb
     output reg          user,           // Combined PDE & PTE U/S
     output reg          dirty,          // D bit from PTE
     output              is_vga_mem,     // Physical address is in A0000-BFFFF
+    output              pcd,            // PTE.PCD of the hit entry
 
     // Side-effect-free D2 preread for VIPT lookups (8-bit VPN[7:0] RAM index on
     // preread; full registered linear address arrives in M/EX finalize cycle).
@@ -42,6 +43,7 @@ module paging_tlb
     input               vipt_refill_user,
     input               vipt_refill_dirty,
     input               vipt_refill_dev,  // device page (z486_mmu_arb memmap_page_dev)
+    input               vipt_refill_pcd,  // PTE.PCD: not written
 
     // Update interface (from page walker)
     input               update_valid,
@@ -51,6 +53,7 @@ module paging_tlb
     input               update_user,
     input               update_dirty,
     input               update_dev,       // device page (z486_mmu_arb memmap_page_dev)
+    input               update_pcd,       // PTE.PCD
 
     // Invalidate all entries (on CR3 write)
     input               invalidate_all,
@@ -90,23 +93,24 @@ logic        lookup_wr_q  [2];
 logic        lookup_us_q  [2];
 logic        lookup_dt_q  [2];
 logic        lookup_vga_q [2];
+logic        lookup_pcd_q [2];
 
 // Quartus 17 does not apply ramstyle to memories declared inside a generate
 // block (they stay as registers), so the two copies are written out flat.
-// Each 39-bit x 32 copy fills two 32x20 Cyclone V MLABs completely.
-`Z486_DISTRIBUTED_RAM reg [38:0] lookup_copy0 [0:31];
-`Z486_DISTRIBUTED_RAM reg [38:0] lookup_copy1 [0:31];
+// Each 40-bit x 32 copy (with PTE.PCD) fills two 32x20 Cyclone V MLABs completely.
+`Z486_DISTRIBUTED_RAM reg [39:0] lookup_copy0 [0:31];
+`Z486_DISTRIBUTED_RAM reg [39:0] lookup_copy1 [0:31];
 wire update_is_vga = update_dev;
 always_ff @(posedge clk) begin
     if (tlb_write && !victim_way) begin
-        lookup_copy0[update_set] <= {update_tag, update_pfn, update_writable, update_user, update_dirty, update_is_vga};
+        lookup_copy0[update_set] <= {update_tag, update_pfn, update_writable, update_user, update_dirty, update_is_vga, update_pcd};
     end
     if (tlb_write && victim_way) begin
-        lookup_copy1[update_set] <= {update_tag, update_pfn, update_writable, update_user, update_dirty, update_is_vga};
+        lookup_copy1[update_set] <= {update_tag, update_pfn, update_writable, update_user, update_dirty, update_is_vga, update_pcd};
     end
 end
-assign {lookup_tag_q[0], lookup_pfn_q[0], lookup_wr_q[0], lookup_us_q[0], lookup_dt_q[0], lookup_vga_q[0]} = lookup_copy0[lookup_set];
-assign {lookup_tag_q[1], lookup_pfn_q[1], lookup_wr_q[1], lookup_us_q[1], lookup_dt_q[1], lookup_vga_q[1]} = lookup_copy1[lookup_set];
+assign {lookup_tag_q[0], lookup_pfn_q[0], lookup_wr_q[0], lookup_us_q[0], lookup_dt_q[0], lookup_vga_q[0], lookup_pcd_q[0]} = lookup_copy0[lookup_set];
+assign {lookup_tag_q[1], lookup_pfn_q[1], lookup_wr_q[1], lookup_us_q[1], lookup_dt_q[1], lookup_vga_q[1], lookup_pcd_q[1]} = lookup_copy1[lookup_set];
 
 // Hit detection - combinational, parallel comparison within selected set
 wire hit0 = valid_q[lookup_set][0] && (lookup_tag_q[0] == lookup_tag);
@@ -116,6 +120,9 @@ wire hit1 = valid_q[lookup_set][1] && (lookup_tag_q[1] == lookup_tag);
 // avoids putting the selected-PFN mux on cache request routing controls.
 assign is_vga_mem = (hit0 && lookup_vga_q[0]) ||
                     (hit1 && lookup_vga_q[1]);
+
+assign pcd = (hit0 && lookup_pcd_q[0]) ||
+             (hit1 && lookup_pcd_q[1]);
 
 // Encode hit into 1-bit way index
 wire hit_way = hit1 && !hit0;
@@ -139,7 +146,9 @@ localparam integer VIPT_TLB_INDEX_BITS = 8;
 localparam integer VIPT_TLB_ENTRIES = 1 << VIPT_TLB_INDEX_BITS;
 localparam logic [3:0] VIPT_EPOCH_INVALID = 4'hF;
 wire [VIPT_TLB_INDEX_BITS-1:0] vipt_refill_index = vipt_refill_vpn[7:0];
-wire vipt_refill_write = vipt_refill_valid && !update_valid;
+// The sidecar holds no PCD page: its loads take the two-way TLB, which
+// carries the bit to the demand request.
+wire vipt_refill_write = vipt_refill_valid && !update_valid && !vipt_refill_pcd;
 reg        vipt_hazard_r;
 reg [3:0]  vipt_epoch;
 reg        vipt_scrub;                 // sweeping INVALID over every index
@@ -227,6 +236,9 @@ always_ff @(posedge clk) begin
     if (invalidate_page) begin
         vipt_tlb_w0[invalidate_vpn[7:0]] <= {VIPT_EPOCH_INVALID, 36'd0};
         vipt_tlb_w1[invalidate_vpn[7:0]] <= {VIPT_EPOCH_INVALID, 36'd0};
+    end else if (update_valid && update_pcd) begin
+        vipt_tlb_w0[update_vpn[7:0]] <= {VIPT_EPOCH_INVALID, 36'd0};
+        vipt_tlb_w1[update_vpn[7:0]] <= {VIPT_EPOCH_INVALID, 36'd0};
     end else if (update_valid) begin
         if (!vipt_rr_r) vipt_tlb_w0[update_vpn[7:0]] <= vipt_upd_entry;
         else            vipt_tlb_w1[update_vpn[7:0]] <= vipt_upd_entry;
@@ -253,6 +265,9 @@ always_ff @(posedge clk) begin
     end else if (invalidate_page) begin
         vipt_valid_ref0[invalidate_vpn[7:0]] <= 1'b0;
         vipt_valid_ref1[invalidate_vpn[7:0]] <= 1'b0;
+    end else if (update_valid && update_pcd) begin
+        vipt_valid_ref0[update_vpn[7:0]] <= 1'b0;
+        vipt_valid_ref1[update_vpn[7:0]] <= 1'b0;
     end else if (update_valid) begin
         if (!vipt_rr_r) vipt_valid_ref0[update_vpn[7:0]] <= 1'b1;
         else            vipt_valid_ref1[update_vpn[7:0]] <= 1'b1;

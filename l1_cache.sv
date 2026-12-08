@@ -29,6 +29,8 @@ module l1_cache #(
     input         cpu_valid,
     input         cpu_write,
     input         cpu_uncacheable,
+    input         cpu_no_fill,    // CR0.CD / PCD read: a valid line hits, a miss reads one dword
+    input         cache_nw,       // CR0.NW: a write hit updates only the line
     output        cpu_ready,      // a read may be presented (registered)
     output        cpu_wr_ready,   // a write may be presented (registered)
     output        cpu_resp_valid,
@@ -209,6 +211,7 @@ reg        req_uncacheable_r;
 wire [TAG_BITS-1:0]         req_tag_r  = req_addr_r[TAG_MSB:TAG_LSB];
 wire [SET_BITS-1:0]         req_set_r  = req_addr_r[SET_MSB:SET_LSB];
 wire [WORD_OFFSET_BITS-1:0] req_word_r = req_addr_r[LINE_OFFSET_BITS-1:BYTE_OFFSET_BITS];
+reg        req_no_fill_r;       // CR0.CD / PCD read
 
 // Dedicated W-stage store pipeline registers (decoupled from S_LOOKUP read FSM)
 // and 1-cycle L shadow register for store-to-load forwarding across M10K write.
@@ -217,6 +220,7 @@ reg [31:0] w_addr_r;
 reg [31:0] w_data_r;
 reg  [3:0] w_be_r;
 reg        w_uncache_r;
+reg        w_nw_r;              // CR0.NW sampled with the store
 reg        w_protect_r;
 reg        w_snoop_cfl_r;
 reg        l_valid_r;
@@ -585,9 +589,13 @@ wire storeq_only_one = (storeq_count == STOREQ_CNT_BITS'(1));
 // Coalesce into storeq_prev whenever storeq_prev is not actively presented to
 // bus_unit on wr_drain_valid (either count >= 2 or !wr_drain_valid).
 wire w_has_store = w_valid_r && !w_protect_r;
+// CR0.NW=1: a write hit updates the line only and never reaches memory; a
+// write miss goes to memory (Intel486 PRM 4.5).
+wire w_nw_drop;
+wire w_mem_store = w_has_store && !w_nw_drop;
 wire w_merge_ok  = sq_last_mergeable_r && (!storeq_only_one || !wr_drain_valid) &&
                    (sq_last_addr_r == w_addr_r[31:2]) && !w_uncache_r;
-wire w_push_new  = w_has_store && !w_merge_ok;
+wire w_push_new  = w_mem_store && !w_merge_ok;
 wire [STOREQ_CNT_BITS-1:0] storeq_count_next =
     storeq_count + {{(STOREQ_CNT_BITS-1){1'b0}}, w_push_new}
                  - {{(STOREQ_CNT_BITS-1){1'b0}}, wr_drain_pop};
@@ -707,6 +715,7 @@ wire [3:0] w_hit_vec = w_snoop_hit ? 4'h0 : {
     st_rd_tag_entry0_r[TAG_VALID_BIT] && (st_rd_tag_entry0_r[TAG_BITS-1:0] == w_tag)
 };
 wire       w_hit        = |w_hit_vec;
+assign w_nw_drop = w_nw_r && w_hit;
 wire [1:0] w_hit_way    = way_encode(w_hit_vec);
 // A store that hits patches the line even while cache_enable is 0, keeping L1D coherent.
 wire       w_data_write = w_valid_r && !w_protect_r && w_hit;
@@ -919,6 +928,7 @@ always_ff @(posedge clk) begin
         w_data_r <= 32'h0;
         w_be_r <= 4'h0;
         w_uncache_r <= 1'b0;
+        w_nw_r <= 1'b0;
         w_protect_r <= 1'b0;
         w_snoop_cfl_r <= 1'b0;
         l_valid_r <= 1'b0;
@@ -964,7 +974,7 @@ always_ff @(posedge clk) begin
         if (wr_drain_pop) begin
             storeq_valid[storeq_tail] <= 1'b0;
             storeq_tail <= storeq_next_idx(storeq_tail);
-            if (!w_has_store && storeq_only_one)
+            if (!w_mem_store && storeq_only_one)
                 sq_last_mergeable_r <= 1'b0;
         end
 
@@ -975,6 +985,8 @@ always_ff @(posedge clk) begin
             l_addr_dw_r <= w_addr_r[31:2];
             l_data_r    <= w_data_r;
             l_be_r      <= w_be_r;
+        end
+        if (w_mem_store) begin
             if (w_merge_ok) begin
                 storeq_data[storeq_prev] <= merge32(sq_last_data_r, w_data_r, w_be_r);
                 storeq_be[storeq_prev]   <= sq_last_be_r | w_be_r;
@@ -1001,6 +1013,7 @@ always_ff @(posedge clk) begin
             w_data_r      <= cpu_din;
             w_be_r        <= cpu_be;
             w_uncache_r   <= request_uncacheable;
+            w_nw_r        <= cache_nw;
             w_protect_r   <= cpu_protect_write;
             w_snoop_cfl_r <= snoop_valid_r && (snoop_set_r == cpu_set);
         end
@@ -1024,6 +1037,7 @@ always_ff @(posedge clk) begin
                     req_addr_r <= cpu_addr;
                     req_be_r <= cpu_be;
                     req_uncacheable_r <= request_uncacheable;
+                    req_no_fill_r <= cpu_no_fill;
                 end
                 if (accept_rd) begin
                     ready_r <= 1'b0;
@@ -1062,6 +1076,10 @@ always_ff @(posedge clk) begin
                     state <= S_IDLE;
                     ready_r <= ready_when_idle;
                     wr_ready_r <= wr_ready_when_idle;
+                end else if (req_no_fill_r) begin
+                    // A CD/PCD miss reads its dword and allocates nothing: from
+                    // the next cycle it is an uncacheable read.
+                    req_uncacheable_r <= 1'b1;
                 end else begin
                     req_valid_r <= 1'b0;
                     fill_way <= plru_victim(rd_plru_r);

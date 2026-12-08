@@ -131,6 +131,7 @@ module z486_mmu_arb #(
     output logic              dcache_req_is_io,
     output logic              dcache_req_is_inta,
     output logic              dcache_req_is_vga_mem,
+    output logic              dcache_req_is_pcd,    // PTE.PCD (or the walk's table PCD): no line fill
     input  logic              dcache_req_accepted,
     input  logic              dcache_req_complete,
     input  logic              dcache_read_complete,
@@ -153,6 +154,7 @@ module z486_mmu_arb #(
 
     output logic              icache_req_valid,
     output logic [31:0]       icache_req_phys_addr_raw,
+    output logic              icache_req_is_pcd,
     input  logic              icache_req_accepted,
     input  logic              icache_req_complete,
     input  logic [127:0]      icache_rdata
@@ -309,6 +311,7 @@ module z486_mmu_arb #(
     wire         tlb_user;
     wire         tlb_dirty;
     wire         tlb_is_vga_mem;
+    wire         tlb_pcd;
 
     wire         vipt_tlb_hit;
     wire  [31:0] vipt_tlb_phys;
@@ -318,6 +321,7 @@ module z486_mmu_arb #(
     wire         vipt_tlb_is_vga;
 
     wire         vipt_refill_valid;
+    logic             p0_pcd_r, p1_pcd_r, ic_pcd_r;
     logic        pw_walk_req;
     logic        pw_is_write;
     logic [1:0]  pw_cpl;
@@ -325,6 +329,7 @@ module z486_mmu_arb #(
     wire         pw_fault;
     wire  [2:0]  pw_fault_code;
     wire  [19:0] pw_pfn;
+    wire         pw_pcd, pw_pwt, pw_mem_pcd;
     wire         pw_writable, pw_user, pw_dirty;
     wire         pw_mem_rd, pw_mem_wr;
     wire  [31:0] pw_mem_addr, pw_mem_wdata;
@@ -365,6 +370,7 @@ module z486_mmu_arb #(
         .user                 (tlb_user),
         .dirty                (tlb_dirty),
         .is_vga_mem           (tlb_is_vga_mem),
+        .pcd                  (tlb_pcd),
         .vipt_preread         (d2_vipt_preread),
         .vipt_preread_index   (d2_vipt_lin_in[19:12]),
         .vipt_resolve_valid   (vipt_tlb_lin_match),
@@ -382,6 +388,7 @@ module z486_mmu_arb #(
         .vipt_refill_user     (tlb_user),
         .vipt_refill_dirty    (tlb_dirty),
         .vipt_refill_dev      (memmap_page_dev(tlb_phys_addr[31:12])),
+        .vipt_refill_pcd      (tlb_pcd),
         .update_valid         (pw_done_ok && !pw_fault),
         .update_vpn           (tlb_lin_addr[31:12]),
         .update_pfn           (pw_pfn),
@@ -389,6 +396,7 @@ module z486_mmu_arb #(
         .update_user          (pw_user),
         .update_dirty         (pw_dirty),
         .update_dev           (memmap_page_dev(pw_pfn)),
+        .update_pcd           (pw_pcd),
         .invalidate_all       (tlb_flush_all),
         .invalidate_page      (tlb_invlpg_valid),
         .invalidate_vpn       (tlb_invlpg_lin[31:12])
@@ -410,6 +418,9 @@ module z486_mmu_arb #(
         .result_writable (pw_writable),
         .result_user     (pw_user),
         .result_dirty    (pw_dirty),
+        .result_pcd      (pw_pcd),
+        .result_pwt      (pw_pwt),
+        .mem_pcd         (pw_mem_pcd),
         .mem_rd          (pw_mem_rd),
         .mem_wr          (pw_mem_wr),
         .mem_addr        (pw_mem_addr),
@@ -438,6 +449,7 @@ module z486_mmu_arb #(
     logic [19:0] itlb_vpn [0:1];
     logic [19:0] itlb_pfn [0:1];
     logic        itlb_u   [0:1];
+    logic        itlb_pcd [0:1];
     logic        itlb_repl;
     logic        ic_fast_busy;
 
@@ -645,6 +657,7 @@ module z486_mmu_arb #(
     wire        itlb_any_hit      = itlb_h0 || itlb_h1;
     wire [19:0] itlb_hit_pfn      = itlb_h0 ? itlb_pfn[0] : itlb_pfn[1];
     wire        itlb_hit_u        = itlb_h0 ? itlb_u[0]   : itlb_u[1];
+    wire        itlb_hit_pcd      = itlb_h0 ? itlb_pcd[0] : itlb_pcd[1];
     wire        ic_fast_hit       = !cr0_pg || (itlb_any_hit && (!(cpl == 2'd3) || itlb_hit_u));
     wire [31:0] ic_fast_phys      = !cr0_pg ? pf_ic_lin : {itlb_hit_pfn, pf_ic_lin[11:0]};
     wire        ic_fast_can_issue = pf_ic_req && ic_fast_hit && !ic_fast_busy &&
@@ -673,7 +686,7 @@ module z486_mmu_arb #(
 
     // Current chunk physical address, byte enables & single shared 64-bit read-merge shifter
     logic [31:0] cur_chunk_lin, cur_chunk_phys;
-    logic        cur_chunk_vga;
+    logic        cur_chunk_vga, cur_chunk_pcd;
     logic [2:0]  cur_chunk_len;
     logic [3:0]  cur_chunk_be;
     logic [31:0] cur_chunk_wdata;
@@ -687,9 +700,11 @@ module z486_mmu_arb #(
         if (cur_chunk_lin[31:12] == alin_r[31:12]) begin
             cur_chunk_phys = {p0_pfn_r, cur_chunk_lin[11:0]};
             cur_chunk_vga  = p0_vga_r;
+            cur_chunk_pcd  = p0_pcd_r;
         end else begin
             cur_chunk_phys = {p1_pfn_r, cur_chunk_lin[11:0]};
             cur_chunk_vga  = p1_vga_r;
+            cur_chunk_pcd  = p1_pcd_r;
         end
 
         max_in_dw = 3'd4 - {1'b0, cur_chunk_lin[1:0]};
@@ -725,8 +740,10 @@ module z486_mmu_arb #(
         dcache_req_is_io            = 1'b0;
         dcache_req_is_inta          = 1'b0;
         dcache_req_is_vga_mem       = 1'b0;
+        dcache_req_is_pcd           = 1'b0;
         icache_req_valid            = ic_fast_can_issue || (mstate == MS_IC_REQ);
         icache_req_phys_addr_raw    = ic_fast_can_issue ? ic_fast_phys : {ic_pfn_r, tlb_lin_addr_r[11:0]};
+        icache_req_is_pcd           = ic_fast_can_issue ? (cr0_pg && itlb_hit_pcd) : ic_pcd_r;
         pw_mem_ready                = 1'b0;
 
         if (pw_mem_rd || pw_mem_wr) begin
@@ -738,6 +755,7 @@ module z486_mmu_arb #(
             dcache_req_be               = 4'hF;
             dcache_req_wdata            = pw_mem_wdata;
             dcache_req_is_vga_mem       = memmap_page_dev(pw_addr_a20[31:12]);
+            dcache_req_is_pcd           = pw_mem_pcd;
             pw_mem_ready                = pw_mem_wr ? dcache_req_complete : dcache_read_complete;
         end else begin
             case (mstate)
@@ -750,6 +768,7 @@ module z486_mmu_arb #(
                     dcache_req_be               = cur_chunk_be;
                     dcache_req_wdata            = cur_chunk_wdata;
                     dcache_req_is_vga_mem       = cur_chunk_vga;
+                    dcache_req_is_pcd           = cur_chunk_pcd;
                 end
                 MS_IO_REQ: begin
                     dcache_req_valid          = 1'b1;
@@ -820,6 +839,9 @@ module z486_mmu_arb #(
             p0_vga_r           <= 1'b0;
             p1_vga_r           <= 1'b0;
             ic_pfn_r           <= 20'd0;
+            p0_pcd_r           <= 1'b0;
+            p1_pcd_r           <= 1'b0;
+            ic_pcd_r           <= 1'b0;
             tlb_lin_addr_r     <= 32'd0;
             wr_tlb_v           <= 2'b00;
             wr_tlb_repl        <= 1'b0;
@@ -836,6 +858,7 @@ module z486_mmu_arb #(
                 itlb_vpn[j] <= 20'd0;
                 itlb_pfn[j] <= 20'd0;
                 itlb_u[j]   <= 1'b0;
+                itlb_pcd[j] <= 1'b0;
             end
         end else begin
             logic [3:0] aidx_next;
@@ -861,7 +884,7 @@ module z486_mmu_arb #(
                 // Update 2-entry wr_tlb (single shared duplicate-VPN comparator)
                 logic        wr_upd_en, wr_upd_already, wr_upd_u, wr_upd_vga;
                 logic [19:0] wr_upd_vpn, wr_upd_pfn, walk_pfn_a20;
-                logic        it_upd_en, it_upd_u;
+                logic        it_upd_en, it_upd_u, it_upd_pcd;
                 logic [19:0] it_upd_pfn;
 
                 wr_upd_en      = 1'b0;
@@ -879,9 +902,9 @@ module z486_mmu_arb #(
                     wr_upd_pfn = vipt_tlb_phys[31:12];
                     wr_upd_u   = vipt_tlb_user;
                     wr_upd_vga = vipt_tlb_is_vga;
-                end else if ((mstate == MS_CHK_P0) && !wr_upd_already && !auth_seg_fault && tlb_hit && tlb_writable && tlb_dirty) begin
+                end else if ((mstate == MS_CHK_P0) && !wr_upd_already && !auth_seg_fault && tlb_hit && tlb_writable && tlb_dirty && !tlb_pcd) begin
                     wr_upd_en  = 1'b1;
-                end else if ((mstate == MS_WALK_P0) && !wr_upd_already && pw_done_ok && !pw_fault && pw_writable && pw_dirty) begin
+                end else if ((mstate == MS_WALK_P0) && !wr_upd_already && pw_done_ok && !pw_fault && pw_writable && pw_dirty && !pw_pcd) begin
                     wr_upd_en  = 1'b1;
                     wr_upd_pfn = pw_pfn;
                     wr_upd_u   = pw_user;
@@ -901,6 +924,7 @@ module z486_mmu_arb #(
                              ((mstate == MS_IC_WALK) && pw_done_ok && !pw_fault);
                 it_upd_pfn = (mstate == MS_IC_CHK) ? tlb_phys_addr[31:12] : pw_pfn;
                 it_upd_u   = (mstate == MS_IC_CHK) ? tlb_user            : pw_user;
+                it_upd_pcd = (mstate == MS_IC_CHK) ? tlb_pcd             : pw_pcd;
                 if (it_upd_en &&
                     !(itlb_v[0] && itlb_vpn[0] == tlb_lin_addr_r[31:12]) &&
                     !(itlb_v[1] && itlb_vpn[1] == tlb_lin_addr_r[31:12])) begin
@@ -908,6 +932,7 @@ module z486_mmu_arb #(
                     itlb_vpn[itlb_repl] <= tlb_lin_addr_r[31:12];
                     itlb_pfn[itlb_repl] <= it_upd_pfn;
                     itlb_u[itlb_repl]   <= it_upd_u;
+                    itlb_pcd[itlb_repl] <= it_upd_pcd;
                     itlb_repl           <= ~itlb_repl;
                 end
             end
@@ -971,6 +996,7 @@ module z486_mmu_arb #(
                         alin_r     <= e_pre_lin;
                         p0_pfn_r   <= e_pre_phys[31:12];
                         p0_vga_r   <= e_pre_is_vga;
+                        p0_pcd_r   <= 1'b0;
                         asplit_r   <= 1'b0;
                         mstate     <= MS_CHUNK_REQ;
                     end else if (fast_rd_miss_launch) begin
@@ -983,6 +1009,7 @@ module z486_mmu_arb #(
                         alin_r     <= e_pre_lin;
                         p0_pfn_r   <= e_pre_phys[31:12];
                         p0_vga_r   <= e_pre_is_vga;
+                        p0_pcd_r   <= 1'b0;
                         asplit_r   <= 1'b0;
                         mstate     <= MS_CHUNK_REQ;
                     end else if (pf_ic_req && !ic_fast_hit && !ic_fast_busy) begin
@@ -1009,7 +1036,9 @@ module z486_mmu_arb #(
                         p0_pfn_r  <= alin_r[31:12];
                         p1_pfn_r  <= p1_vpn;
                         p0_vga_r  <= memmap_page_dev(la0_vpn);
+                        p0_pcd_r  <= 1'b0;
                         p1_vga_r  <= memmap_page_dev(la1_vpn);
+                        p1_pcd_r  <= 1'b0;
                         if (akind_r == AUTH_PROBE_W) begin
                             auth_done <= 1'b1;
                             mstate    <= MS_IDLE;
@@ -1034,6 +1063,7 @@ module z486_mmu_arb #(
                         end else begin
                             p0_pfn_r <= tlb_phys_addr[31:12];
                             p0_vga_r <= tlb_is_vga_mem;
+                            p0_pcd_r <= tlb_pcd;
                             if (asplit_r) begin
                                 tlb_lin_addr_r <= {alin_r[31:12] + 20'd1, 12'h000};
                                 mstate         <= MS_CHK_P1;
@@ -1069,6 +1099,7 @@ module z486_mmu_arb #(
                             pfn_a20  = a20_enable_r ? pw_pfn : (pw_pfn & ~20'h00100);
                             p0_pfn_r <= pw_pfn;
                             p0_vga_r <= memmap_page_dev(pfn_a20);
+                            p0_pcd_r <= pw_pcd;
                             if (asplit_r) begin
                                 tlb_lin_addr_r <= {alin_r[31:12] + 20'd1, 12'h000};
                                 mstate         <= MS_CHK_P1;
@@ -1101,6 +1132,7 @@ module z486_mmu_arb #(
                         end else begin
                             p1_pfn_r <= tlb_phys_addr[31:12];
                             p1_vga_r <= tlb_is_vga_mem;
+                            p1_pcd_r <= tlb_pcd;
                             if (akind_r == AUTH_PROBE_W) begin auth_done <= 1'b1; mstate <= MS_IDLE; end
                             else mstate <= MS_CHUNK_REQ;
                         end
@@ -1129,6 +1161,7 @@ module z486_mmu_arb #(
                             pfn_a20  = a20_enable_r ? pw_pfn : (pw_pfn & ~20'h00100);
                             p1_pfn_r <= pw_pfn;
                             p1_vga_r <= memmap_page_dev(pfn_a20);
+                            p1_pcd_r <= pw_pcd;
                             if (akind_r == AUTH_PROBE_W) begin auth_done <= 1'b1; mstate <= MS_IDLE; end
                             else mstate <= MS_CHUNK_REQ;
                         end
@@ -1262,6 +1295,7 @@ module z486_mmu_arb #(
                             mstate         <= MS_IDLE;
                         end else begin
                             ic_pfn_r <= tlb_phys_addr[31:12];
+                            ic_pcd_r <= tlb_pcd;
                             mstate   <= MS_IC_REQ;
                         end
                     end else begin
@@ -1283,6 +1317,7 @@ module z486_mmu_arb #(
                             mstate         <= MS_IDLE;
                         end else begin
                             ic_pfn_r <= pw_pfn;
+                            ic_pcd_r <= pw_pcd;
                             mstate   <= MS_IC_REQ;
                         end
                     end

@@ -17,6 +17,7 @@ module l1_icache #(
     output [127:0] cpu_line,
     input         cpu_valid,
     input         cpu_no_alloc,     // memory-map template: read the line, do not install it
+    input         cpu_no_fill,      // CR0.CD / PCD: a valid line hits, a miss is not installed
     output        cpu_ready,
     output        cpu_resp_valid,
     output        cpu_resp_uncached, // the responding line was read but not installed
@@ -105,6 +106,7 @@ reg [2:0] rd_plru_r;
 
 reg [31:4] req_line_r;
 reg        req_uncacheable_r;
+reg        req_no_fill_r;          // CR0.CD / PCD: the miss is not installed
 reg        req_snoop_conflict_r;   // the request's tag read raced a snoop's tag clear
 wire [TAG_BITS-1:0] req_tag_r = req_line_r[TAG_MSB:TAG_LSB];
 wire [SET_BITS-1:0] req_set_r = req_line_r[SET_MSB:SET_LSB];
@@ -414,6 +416,7 @@ always_ff @(posedge clk) begin
                     ready_r <= 1'b0;
                     req_line_r <= cpu_addr[31:4];
                     req_uncacheable_r <= cpu_uncacheable;
+                    req_no_fill_r <= cpu_no_fill;
                     // A matching snoop clears its tag on this edge, while this
                     // request reads the old one.
                     req_snoop_conflict_r <= snoop_valid_r && (snoop_tag_r == cpu_tag) &&
@@ -432,7 +435,7 @@ always_ff @(posedge clk) begin
                     fill_count <= {WORD_OFFSET_BITS{1'b0}};
                     fill_line <= 128'h0;
                     fill_retry_r <= 1'b0;
-                    fill_uncached_r <= req_uncacheable_r;
+                    fill_uncached_r <= req_uncacheable_r || req_no_fill_r;
                     if (!mem_valid_r && !mem_busy) begin
                         mem_valid_r <= 1'b1;
                         fill_requested <= 1'b1;
