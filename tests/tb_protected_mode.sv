@@ -1,12 +1,22 @@
 `timescale 1ns/1ns
 `include "z486_types.svh"
+`include "z486_pc98_preset.svh"
 
 module tb_protected_mode #(
     parameter ENABLE_X87 = 0,
     parameter ENABLE_SHARED_MAILBOX = 0,
     parameter MEM_SIZE = 1 << 19,
     parameter DCACHE_SET_BITS = 7,
-    parameter DCACHE_LINE_WRAP = 1
+    parameter DCACHE_LINE_WRAP = 1,
+    // PC98_MAP=1 compiles the PC-98 memory-map template (z486_pc98_preset.svh)
+    // with the RAM bound at MEM_SIZE: `make test-pc98-map`.
+    parameter PC98_MAP = 0,
+    // LINE_FILL=1 answers a cache-line read (line_read) with one 16-byte
+    // line_resp_valid beat instead of four narrow resp_valid beats;
+    // +no_line_fill restores the narrow model at run time.  On with the PC-98
+    // map, so its programs cover both fill paths; off by default, so the
+    // ordinary suite's and Dhrystone's bus timing stay as they are.
+    parameter LINE_FILL = PC98_MAP
 );
 
     reg clk = 0;
@@ -68,6 +78,19 @@ module tb_protected_mode #(
     reg  [31:0] din;
     reg         ready;
     reg         resp_valid;
+    // Whole-line fill (LINE_FILL): the CPU asserts line_read for a 4-DWORD L1
+    // read, and the bench answers with the aligned line on line_din.
+    wire        line_read;
+    reg         line_resp_valid = 1'b0;
+    reg [127:0] line_din = 128'd0;
+    bit         line_fill_en = 1'b1;
+    initial if ($test$plusargs("no_line_fill")) line_fill_en = 1'b0;
+    wire        line_fill_on = LINE_FILL && line_fill_en;
+    // +win0_unmapped opens template window 0 (0x80000-0x9FFFF) for the run.
+    bit         win0_unmapped = 1'b0;
+    initial win0_unmapped = $test$plusargs("win0_unmapped");
+    initial if ($test$plusargs("expect_pc98_map") && !PC98_MAP)
+        $fatal(1, "PC-98 map test requires -GPC98_MAP=1");
     reg         intr = 0;
     reg         nmi = 0;
     wire        inta;
@@ -95,9 +118,17 @@ module tb_protected_mode #(
                      cpu_speed_sel, throttle.rate_khz(cpu_speed_sel), TB_CLOCK_KHZ);
     end
     // The bus side's pulse inputs reach the CPU only on its enabled edges.
-    wire resp_valid_h, resp_backpressure;
+    wire resp_valid_h, line_resp_valid_h, resp_stall, line_stall;
+    wire zw_fire;
+    wire [31:0] zw_data;
     cpu_pulse_hold hold_resp (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
-        .pulse_i(resp_valid), .pulse_o(resp_valid_h), .stall(resp_backpressure));
+        .pulse_i(resp_valid | zw_fire), .pulse_o(resp_valid_h), .stall(resp_stall));
+    cpu_pulse_hold hold_line (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
+        .pulse_i(line_resp_valid), .pulse_o(line_resp_valid_h), .stall(line_stall));
+    wire resp_backpressure = resp_stall | line_stall;
+    // The A20 input, driven by I/O writes (0xF0 = mask, 0xF4 = unmask; the
+    // same writes also load the signal-delay and vector registers below).
+    reg  tb_a20 = 1'b1;
 
     wire [31:0] hw_dbg_data;
     wire        hw_issue_v, hw_event_v, hw_exc_v;
@@ -117,27 +148,40 @@ module tb_protected_mode #(
         .ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX),
         .DCACHE_SET_BITS(DCACHE_SET_BITS),
         .DCACHE_LINE_WRAP(DCACHE_LINE_WRAP),
-        .ENABLE_HW_DEBUG(1'b1)
+        .ENABLE_HW_DEBUG(1'b1),
+        // With PC98_MAP, the values of `Z486_PC98_MAP_PARAMS (z486_pc98_preset.svh)
+        // and the RAM bound; without, the template's defaults.
+        .A20_MASK_OFF(PC98_MAP ? `Z486_PC98_A20_MASK_OFF : 32'hffef_ffff),
+        .VGA_ENABLE(PC98_MAP),
+        .VGA_PRE_WRAP(!PC98_MAP),
+        .APERTURE_ENABLE(PC98_MAP),
+        .ALIAS_ENABLE(PC98_MAP),
+        .WIN0_ENABLE(PC98_MAP),
+        .NO_ALLOC_ENABLE(PC98_MAP),
+        .NO_ALLOC_BOUND(`Z486_PC98_NO_ALLOC_BOUND),
+        .RAM_BOUND_ENABLE(PC98_MAP),
+        .LFB_DEVICE_PAGE(!PC98_MAP)
     ) dut (
         .clk               (cclk),
         .reset_n           (reset_n),
         .device_mmio_enable(1'b0),
         .device_mmio_base  (32'd0),
-        .win0_unmapped(1'b0), .ram_cache_top(32'h0),
+        .win0_unmapped(win0_unmapped),
+        .ram_cache_top(PC98_MAP ? MEM_SIZE : 32'hffff_ffff),
         .cache_flush(1'b0), .cache_flush_busy(), .cache_flush_done(),
         .addr              (addr),
         .be                (be),
         .burstcount        (burstcount),
-        .line_read         (),
-        .din               (din),
-        .line_din          (128'd0),
+        .line_read         (line_read),
+        .din               (zw_fire ? zw_data : din),
+        .line_din          (line_din),
         .dout              (dout),
         .valid             (valid),
         .ready             (ready),
         .write             (write),
         .io                (io),
         .resp_valid        (resp_valid_h),
-        .line_resp_valid   (1'b0),
+        .line_resp_valid   (line_resp_valid_h),
         .intr              (intr),
         .nmi               (nmi),
         .inta              (inta),
@@ -145,7 +189,7 @@ module tb_protected_mode #(
         .x87_ignne         (1'b0),
         .snoop_addr        (32'd0),
         .snoop_valid       (1'b0),
-        .a20_enable        (1'b1),
+        .a20_enable        (tb_a20),
         .fast_off_req      (1'b0),
         .cache_off_req     (1'b0),
         .x87_off_req       (1'b0),
@@ -258,11 +302,157 @@ module tb_protected_mode #(
     reg [7:0]  rd_index = 8'd0;
     reg        rd_io_pending = 1'b0;
     reg        rd_line = 1'b0;
-    wire       rd_busy = (rd_wait_count != 0) || (rd_remaining != 0) || inta_resp_pending;
+    int        line_wait_count = 0;
+    reg [31:0] line_byte_addr = 32'd0;
+    wire       rd_busy = (rd_wait_count != 0) || (rd_remaining != 0) || inta_resp_pending ||
+                         (line_wait_count != 0);
+
+    // Memory writes counted by bus address, read back with IN: writes with
+    // address bit 21 set (0xD0) and writes with bit 20 set while A20 was
+    // masked (0xD4).  The RAM model wraps at MEM_SIZE, so data alone cannot
+    // show which address a masked write was driven to; the bus address can.
+    // (Port 0xD0 WRITES are the INTR pulse port: reads and writes are apart.)
+    reg [31:0] a20_bit21_writes = 32'd0;
+    reg [31:0] a20_masked_bit20_writes = 32'd0;
+
+    function automatic logic [31:0] io_read_data(input logic [15:0] port);
+        case (port)
+            16'h00FC: return cycle;
+            16'h00F8: return uop_count[31:0];
+            16'h00D0: return a20_bit21_writes;
+            16'h00D4: return a20_masked_bit20_writes;
+            default:  return 32'hFFFF_FFFF;
+        endcase
+    endfunction
+
+    function automatic logic [127:0] mem_line(input logic [31:0] byte_addr);
+        logic [127:0] lv;
+        logic [31:0]  lb;
+        lb = {byte_addr[31:4], 4'b0000} & (MEM_SIZE - 1);
+        for (int i = 0; i < 16; i++)
+            lv[i*8 +: 8] = mem[lb + i];
+        return lv;
+    endfunction
+
+    // +zero_wait: a read is answered as early as the bus contract allows.
+    // z486 accepts a response in the accept cycle (valid && ready) only for a
+    // read on its direct path (I/O, the uncached/DIRECT windows: bus_unit
+    // direct_rd_resp_now); a cache read's beats count from the cycle after the
+    // accept.  So a direct read gets its beat in the accept cycle (zw_fire),
+    // and every other read is answered in the next cycle, as at mem_latency 1.
+    bit zero_wait_en = 1'b0;
+    initial zero_wait_en = $test$plusargs("zero_wait");
+    wire zw_direct = (dut.memory_inst.bus_unit_inst.ext_src_r == 2'd1);  // EXT_SRC_DIRECT
+    assign zw_fire = zero_wait_en && reset_n && valid && ready && cpu_ce && !write &&
+                     !inta && !rd_busy && !resp_backpressure && zw_direct;
+    assign zw_data = io ? io_read_data({addr[15:2], 2'b00})
+                        : {mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 3],
+                           mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 2],
+                           mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 1],
+                           mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 0]};
+    wire rd_fast = (mem_latency <= 1) || zero_wait_en;
+
+    // External bus master (a DMA write with no snoop): +xdma_trig=<hex> arms
+    // on the +xdma_trig_n=<n>'th (default 1) memory read accepted at that
+    // dword address; +xdma_delay=<n> cycles later, once no read is
+    // outstanding, it writes +xdma_data=<hex> under +xdma_be=<hex> to
+    // +xdma_addr=<hex> straight into RAM.  +expect_xdma requires the write.
+    bit         xdma_en = 1'b0;
+    reg  [31:0] xdma_trig = 32'h0, xdma_addr = 32'h0, xdma_data = 32'h0;
+    reg  [31:0] xdma_be_arg = 32'hF;
+    int         xdma_trig_n = 1, xdma_delay = 0, xdma_seen = 0;
+    bit         xdma_armed = 1'b0, xdma_done = 1'b0;
+    int         xdma_arm_cycle = 0;
+    initial begin
+        xdma_en = $value$plusargs("xdma_trig=%h", xdma_trig);
+        void'($value$plusargs("xdma_addr=%h", xdma_addr));
+        void'($value$plusargs("xdma_data=%h", xdma_data));
+        void'($value$plusargs("xdma_be=%h", xdma_be_arg));
+        void'($value$plusargs("xdma_trig_n=%d", xdma_trig_n));
+        void'($value$plusargs("xdma_delay=%d", xdma_delay));
+    end
+    // +count_rd=<hex> +expect_rd_count=<n>: memory reads accepted on the bus
+    // at that dword address must number exactly n (one per RMW on a 486).
+    reg  [31:0] count_rd_addr = 32'h0;
+    bit         count_rd_en = 1'b0;
+    int         expect_rd_count = -1;
+    longint     rd_count_seen = 0;
+    initial begin
+        count_rd_en = $value$plusargs("count_rd=%h", count_rd_addr);
+        void'($value$plusargs("expect_rd_count=%d", expect_rd_count));
+    end
+
+    // Stores taken by the direct store port (WR_FAST: posted past the
+    // D-cache), and the share of them while paging was off.
+    longint posted_stores = 0;
+    longint posted_stores_unpaged = 0;
+    // DIRECT-window CPU writes that invalidated an I-cache line, and code
+    // fills the I-cache completed without installing (NO_ALLOC windows).
+    longint direct_code_writes = 0;
+    longint no_alloc_code_fills = 0;
+    always @(posedge cclk) begin
+        if (reset_n) begin
+            if (dut.fast_store_valid && dut.fast_store_accepted) begin
+                posted_stores <= posted_stores + 1;
+                if (!dut.CR0[31]) posted_stores_unpaged <= posted_stores_unpaged + 1;
+            end
+            if (dut.memory_inst.bus_unit_inst.ext_direct_inval_r)
+                direct_code_writes <= direct_code_writes + 1;
+            if (dut.memory_inst.cache_unit_inst.icache_inst.tag_fill_write &&
+                dut.memory_inst.cache_unit_inst.icache_inst.fill_uncached_r)
+                no_alloc_code_fills <= no_alloc_code_fills + 1;
+            if (dut.memory_inst.cache_unit_inst.icache_inst.req_uncacheable_r &&
+                dut.memory_inst.cache_unit_inst.icache_inst.data_fill_write)
+                $fatal(1, "NO_ALLOC code installed an I-cache line");
+        end
+    end
+
+    // The run's required conditions, checked when the program reports PASS;
+    // "" when every requested one held.
+    function automatic string missing_condition();
+        if ($test$plusargs("expect_store_post") && posted_stores == 0)
+            return "no store was posted through the direct store port";
+        if ($test$plusargs("expect_store_post_unpaged") && posted_stores_unpaged == 0)
+            return "no store was posted with paging off";
+        if ($test$plusargs("expect_direct_code") && direct_code_writes == 0)
+            return "no DIRECT-window write invalidated an I-cache line";
+        if ($test$plusargs("expect_no_alloc_code") && no_alloc_code_fills < 2)
+            return $sformatf("%0d NO_ALLOC code fills (expected at least 2)", no_alloc_code_fills);
+        if ($test$plusargs("expect_xdma") && !xdma_done)
+            return "the external master write never happened";
+        if (count_rd_en && expect_rd_count >= 0 && rd_count_seen != expect_rd_count)
+            return $sformatf("%0d bus reads of %08x (expected %0d)",
+                             rd_count_seen, count_rd_addr, expect_rd_count);
+        return "";
+    endfunction
 
     always @(posedge clk) begin
         ready      <= !rd_busy;
         resp_valid <= 1'b0;
+        line_resp_valid <= 1'b0;
+
+        if (xdma_en && reset_n && !xdma_done) begin
+            if (!xdma_armed && valid && ready && !rd_busy && cpu_ce && !write && !io && !inta &&
+                ({addr, 2'b00} == {xdma_trig[31:2], 2'b00})) begin
+                xdma_seen <= xdma_seen + 1;
+                if (xdma_seen + 1 == xdma_trig_n) begin
+                    xdma_armed     <= 1'b1;
+                    xdma_arm_cycle <= cycle;
+                end
+            end
+            if (xdma_armed && !rd_busy && (cycle - xdma_arm_cycle) > xdma_delay) begin
+                if (xdma_be_arg[0]) mem[(xdma_addr+0) & (MEM_SIZE-1)] <= xdma_data[7:0];
+                if (xdma_be_arg[1]) mem[(xdma_addr+1) & (MEM_SIZE-1)] <= xdma_data[15:8];
+                if (xdma_be_arg[2]) mem[(xdma_addr+2) & (MEM_SIZE-1)] <= xdma_data[23:16];
+                if (xdma_be_arg[3]) mem[(xdma_addr+3) & (MEM_SIZE-1)] <= xdma_data[31:24];
+                xdma_done <= 1'b1;
+                $display("XDMA write @%08x be=%x data=%08x cycle=%0d (armed %0d)",
+                         xdma_addr, xdma_be_arg[3:0], xdma_data, cycle, xdma_arm_cycle);
+            end
+        end
+        if (count_rd_en && reset_n && valid && ready && !rd_busy && cpu_ce && !write && !io &&
+            !inta && ({addr, 2'b00} == {count_rd_addr[31:2], 2'b00}))
+            rd_count_seen <= rd_count_seen + 1;
 
         if (intr_pulse_wait > 0) begin
             intr_pulse_wait <= intr_pulse_wait - 1;
@@ -283,6 +473,12 @@ module tb_protected_mode #(
         if (resp_backpressure) begin
             // A response is waiting for the CPU's next enabled edge: present
             // nothing new until it is consumed (cpu_pulse_hold's contract).
+        end else if (line_wait_count != 0) begin
+            if (line_wait_count == 1) begin
+                line_din        <= mem_line(line_byte_addr);
+                line_resp_valid <= 1'b1;
+            end
+            line_wait_count <= line_wait_count - 1;
         end else if (inta_resp_pending) begin
             resp_valid        <= 1'b1;
             din               <= inta_resp_data;
@@ -298,8 +494,7 @@ module tb_protected_mode #(
             resp_valid    <= 1'b1;
             rd_wait_count <= mem_beat_gap;
             if (rd_io_pending) begin
-                din <= (rd_byte_addr[15:0] == 16'h00FC) ? cycle :
-                       (rd_byte_addr[15:0] == 16'h00F8) ? uop_count[31:0] : 32'hFFFF_FFFF;
+                din <= io_read_data(rd_byte_addr[15:0]);
             end else begin
                 din <= {mem[ba+3], mem[ba+2], mem[ba+1], mem[ba+0]};
             end
@@ -328,35 +523,61 @@ module tb_protected_mode #(
                     else
                         intr           <= 1'b0;
                 end
+            end else if (line_fill_on && line_read && !write && !io) begin
+                // One 16-byte beat; the narrow beats are not started, so the
+                // CPU must complete the fill from line_din alone.
+                ready <= 1'b0;
+                if (rd_fast) begin
+                    line_din        <= mem_line({addr, 2'b00});
+                    line_resp_valid <= 1'b1;
+                end else begin
+                    line_byte_addr  <= {addr, 2'b00};
+                    line_wait_count <= mem_latency;
+                end
             end else if (!write) begin
                 logic [7:0] bl;
                 bl = io ? 8'd1 : ((burstcount == 8'd0) ? 8'd1 : burstcount);
                 rd_byte_addr  <= {addr, 2'b00};
                 rd_line       <= !io && (bl == 8'd4);
-                rd_index      <= (mem_latency <= 1) ? 8'd1 : 8'd0;
-                rd_wait_count <= (mem_latency <= 1) ? mem_beat_gap : (mem_latency - 1);
+                rd_index      <= rd_fast ? 8'd1 : 8'd0;
+                rd_wait_count <= rd_fast ? mem_beat_gap : (mem_latency - 1);
                 rd_io_pending <= io;
-                if (!io && mem_latency <= 1) begin
+                if (zw_fire) begin
+                    // Beat 0 went out in the accept cycle (zw_data).
+                end else if (!io && rd_fast) begin
                     logic [31:0] ba;
                     ba = {addr, 2'b00};
                     if (ba >= MEM_SIZE) ba = ba & (MEM_SIZE - 1);
                     resp_valid <= 1'b1;
                     din        <= {mem[ba+3], mem[ba+2], mem[ba+1], mem[ba+0]};
-                end else if (io && mem_latency <= 1) begin
+                end else if (io && rd_fast) begin
                     resp_valid <= 1'b1;
-                    din        <= ({addr[15:2], 2'b00} == 16'h00FC) ? cycle :
-                                  ({addr[15:2], 2'b00} == 16'h00F8) ? uop_count[31:0] : 32'hFFFF_FFFF;
+                    din        <= io_read_data({addr[15:2], 2'b00});
                 end
-                rd_remaining <= (mem_latency <= 1 && bl > 8'd1) ? (bl - 8'd1) : bl;
-                ready        <= (mem_latency <= 1 && bl <= 8'd1);
+                rd_remaining <= (rd_fast && bl > 8'd1) ? (bl - 8'd1) : (zw_fire ? 8'd0 : bl);
+                ready        <= (rd_fast && bl <= 8'd1);
             end else begin
                 ready <= 1'b1;
                 if (io) begin
                     logic [15:0] port;
                     port = {addr[15:2], 2'b00};
-                    if (port == 16'h00E0) begin
+                    if (port == 16'h00F0) tb_a20 <= 1'b0;
+                    if (port == 16'h00F4) tb_a20 <= 1'b1;
+                    if (port == 16'h00E0 && dout[7:0] == 8'h01 && missing_condition() != "") begin
+                        test_status <= 8'hFF;
+                        $display("");
+                        $display("========================================");
+                        $display("  TEST FAILED!");
+                        $display("  %s", missing_condition());
+                        $display("========================================");
+                        test_done <= 1'b1;
+                    end else if (port == 16'h00E0) begin
                         test_status <= dout[7:0];
                         if (dout[7:0] == 8'h01) begin
+                            if ($test$plusargs("expect_store_post") ||
+                                $test$plusargs("expect_store_post_unpaged"))
+                                $display("  Posted stores: %0d (%0d unpaged)",
+                                         posted_stores, posted_stores_unpaged);
                             begin
                                 string dump_file;
                                 int unsigned dump_lo, dump_hi;
@@ -457,6 +678,9 @@ module tb_protected_mode #(
                 end else begin
                     logic [31:0] ba;
                     ba = {addr, 2'b00};
+                    if (ba[21]) a20_bit21_writes <= a20_bit21_writes + 1;
+                    if (ba[20] && !tb_a20)
+                        a20_masked_bit20_writes <= a20_masked_bit20_writes + 1;
                     if (ba < MEM_SIZE) begin
                         if (be[0]) mem[ba+0] <= dout[7:0];
                         if (be[1]) mem[ba+1] <= dout[15:8];
