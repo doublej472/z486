@@ -91,7 +91,8 @@ module z486_btb_pf (
     input  logic         pf_ic_done,
     input  logic         pf_ic_pfault,
     input  logic [2:0]   pf_ic_pfcode,
-    input  logic [127:0] pf_ic_line
+    input  logic [127:0] pf_ic_line,
+    output logic         pf_ic_discard       // the accepted fetch was flushed away
 );
 
     // -------------------------------------------------------------------------
@@ -340,6 +341,7 @@ module z486_btb_pf (
 
     assign pf_ic_req = (req_inflight && !req_mmu_owned && !req_discard) || direct_ic_ok;
     assign pf_ic_lin = req_inflight ? req_lin_lat : pf_lin_now;
+    assign pf_ic_discard = req_discard;
 
     // 0-bubble in-buffer backward/forward short rel8 redirect inside 32B ring q_data (zero 32-bit add/sub!)
     // Pure-FF gating (!req_inflight): completely severs cache_unit -> icache -> pf_ic_done from d1_ibuf_hit -> rd_ptr/q_hist_cnt!

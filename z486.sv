@@ -529,6 +529,9 @@ module z486
 
     wire          pf_ic_req, pf_ic_accepted, pf_ic_done, pf_ic_pfault;
     wire  [31:0]  pf_ic_lin;
+    wire          pf_ic_discard;
+    wire          ic_walk_hold;
+    wire          smc_alias_wr;
     wire  [2:0]   pf_ic_pfcode;
     wire  [127:0] pf_ic_line;
 
@@ -634,7 +637,8 @@ module z486
         .pf_ic_done          (pf_ic_done),
         .pf_ic_pfault        (pf_ic_pfault),
         .pf_ic_pfcode        (pf_ic_pfcode),
-        .pf_ic_line          (pf_ic_line)
+        .pf_ic_line          (pf_ic_line),
+        .pf_ic_discard       (pf_ic_discard)
     );
 
     // =========================================================================
@@ -972,6 +976,9 @@ module z486
         .auth_lin_out                      (mmu_auth_lin),
         .pf_ic_req                         (pf_ic_req),
         .pf_ic_lin                         (pf_ic_lin),
+        .pf_ic_discard                     (pf_ic_discard),
+        .ic_walk_hold                      (ic_walk_hold),
+        .smc_alias_wr                      (smc_alias_wr),
         .pf_ic_accepted                    (pf_ic_accepted),
         .pf_ic_done                        (pf_ic_done),
         .pf_ic_pfault                      (pf_ic_pfault),
@@ -1847,6 +1854,7 @@ module z486
     reg  [7:0]  skid_addr_gmask;
 
     assign d2_ready = !skid_valid || !d2_valid;
+    assign ic_walk_hold = d2_valid || skid_valid || m_valid_r || (ex_state != EX_IDLE) || !dcache_stores_drained;
 
     wire        iq_valid        = (skid_valid || d2_valid) && !ex_flush_v_r;
     z486_mar_t    iq_mar;
@@ -4830,7 +4838,7 @@ module z486
 
             if (nmi && !nmi_prev) nmi_latched <= 1'b1;
             nmi_prev <= nmi;
-            if (smc_hit_all) smc_pending_r <= 1'b1;
+            if (smc_hit_all || smc_alias_wr) smc_pending_r <= 1'b1;
             if (mmu_auth_cr2_we) CR2 <= mmu_auth_cr2_val;
             dr7_any_en_r   <= (DR7[7:0] != 8'd0);
             cs_limit_max_r   <= segs[ZSEG_CS].flags[6] && (segs[ZSEG_CS].limit_raw == 20'hFFFFF);
@@ -5425,7 +5433,7 @@ module z486
                             ex_flush_v_r   <= 1'b1;
                             ex_flush_eip_r <= pm_eip_now;
                             ex_flush_wd_r  <= smc_active_now;
-                            smc_pending_r  <= 1'b0;
+                            smc_pending_r  <= smc_alias_wr;
                             dbg_first_done <= 1'b1;
                             debug_ip       <= pm_eip_now;
                             if (pm_wait_mode_r == 2'd1 || pm_faulted) dpi_insn_valid <= 1'b1;
@@ -5830,7 +5838,7 @@ module z486
                                                 ex_uop.op == OP_JMP_NEAR_ABS || ex_uop.op == OP_LOOP);
                         ex_flush_rsb_sp_r   <= ex_rsb_sp;
                         ex_flush_rsb_cnt_r  <= ex_rsb_cnt;
-                        smc_pending_r       <= 1'b0;
+                        smc_pending_r       <= smc_alias_wr;
                         m_valid_r           <= 1'b0;
                         m_first_cyc_r       <= 1'b0;
                         load_ag_to_m        = 1'b0;
