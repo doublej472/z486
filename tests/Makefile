@@ -117,7 +117,7 @@ CPP_X87_FIFO_SRCS := sim_main_x87_transfer_fifo.cpp
 .PHONY: all build roms test test-simple test-full test-386 test-protected \
         test-l1-cache test-l1-icache test-memory-order test-shared-mailbox \
         test-x87-sequencer test-x87-executor test-x87-testfloat test-x87-fifo \
-        test-x87-core test-x87-integration test-x87-integer timing dhrystone clean help
+        test-x87-core test-x87-integration test-x87-integer timing dhrystone dhrystone-pc98 clean help
 
 all: build
 
@@ -365,6 +365,10 @@ timing: obj_dir_x87/Vtb_protected_mode
 dhrystone:
 	$(MAKE) -C dhrystone compare
 
+# Dhrystone on z486 built as the PC-9821 core instantiates it (the PC-98 memory-map template).
+dhrystone-pc98:
+	cd dhrystone && ./run_dhrystone.py --pc98-map --iters 200
+
 # Clean build artifacts
 clean:
 	rm -rf obj_dir_x87_testfloat
@@ -402,6 +406,7 @@ help:
 	@echo "  make test-x87-integration  - Run x87-enabled CPU protocol tests"
 	@echo "  make timing                - Run 65-kernel instruction & micro-kernel timing suite"
 	@echo "  make dhrystone             - Run Dhrystone benchmark"
+	@echo "  make dhrystone-pc98        - Dhrystone with the PC-98 memory-map template (the PC-9821 core's configuration)"
 	@echo "  make clean                 - Remove build artifacts"
 	@echo "  make help                  - Show this help message"
 
@@ -447,7 +452,7 @@ test-release:
 	$(MAKE) -j1 obj_dir_x87/Vtb_protected_mode
 	Z486_ENABLE_X87=1 Z486_TESTBENCH=$(CURDIR)/obj_dir_x87/Vtb_protected_mode ./test_protected_mode.py --strict
 	$(MAKE) -j1 test-x87-integer
-	$(MAKE) -j1 dhrystone
+	$(MAKE) -j1 dhrystone dhrystone-pc98
 
 # A throttled CPU is the same CPU seeing fewer clock edges (tests/cpu_ce_gen.sv
 # gates the bench CPU's clock; memory and I/O run at the full rate).
