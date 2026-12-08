@@ -116,6 +116,9 @@ module memory #(
     output             inta
 );
 
+// CR0.CD=1/NW=1 disables external invalidation cycles (Intel486 cache
+// operating modes); the CPU's own DIRECT-write I-cache invalidation is internal.
+wire snoop_valid_eff = snoop_valid && !(cache_cd && cache_nw);
 wire [31:0] dcache_cpu_dout;
 wire dcache_cpu_ready;
 wire dcache_cpu_wr_ready;
@@ -238,7 +241,7 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     .line_din(line_din),
     // External coherence (snoop invalidation)
     .snoop_addr(snoop_addr),
-    .snoop_valid(snoop_valid),
+    .snoop_valid(snoop_valid_eff),
     .icache_invalidate_addr(icache_invalidate_addr),
     .icache_invalidate_valid(icache_invalidate_valid),
     .icache_invalidate_held(icache_invalidate_held),
@@ -323,7 +326,7 @@ bus_unit #(.ENABLE_X87(ENABLE_X87)) bus_unit_inst (
     .resp_valid(resp_valid),
     .line_resp_valid(line_resp_valid),
     .snoop_addr(snoop_addr),
-    .snoop_valid(snoop_valid),
+    .snoop_valid(snoop_valid_eff),
     .icache_invalidate_valid(icache_invalidate_valid),
     .icache_invalidate_addr(icache_invalidate_addr),
     .icache_invalidate_held(icache_invalidate_held)
