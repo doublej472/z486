@@ -8,7 +8,8 @@
 
 (* altera_attribute = "-name QII_AUTO_PACKED_REGISTERS NORMAL" *)
 module z486_mmu_arb #(
-    `Z486_MEMMAP_PARAMS
+    `Z486_MEMMAP_PARAMS,
+    parameter bit ENABLE_TLB_TEST = 1'b1
 ) (
     input  logic              clk,
     input  logic              reset_n,
@@ -36,6 +37,15 @@ module z486_mmu_arb #(
     // TLB maintenance
     input  logic              tlb_flush_all,
     input  logic              tlb_invlpg_valid,
+    // TR6 test command (Intel486 PRM 10.3): a one-cycle request with the TR6
+    // and TR7 images; done pulses when the TLB has taken it, and a lookup's
+    // TR6/TR7 images are then on tlbt_tr6_out/tlbt_tr7_out.
+    input  logic              tlbt_req,
+    input  logic [31:0]       tlbt_tr6,
+    input  logic [31:0]       tlbt_tr7,
+    output logic              tlbt_done,
+    output logic [31:0]       tlbt_tr6_out,
+    output logic [31:0]       tlbt_tr7_out,
     input  logic [31:0]       tlb_invlpg_lin,
 
     // Stage 1 (D2) VIPT Preread Lookup (strictly indexed by offset/VPN[19:12], registered at D2->EX1)
@@ -334,7 +344,7 @@ module z486_mmu_arb #(
         end
     end
 
-    paging_tlb u_tlb (
+    paging_tlb #(.ENABLE_TLB_TEST(ENABLE_TLB_TEST)) u_tlb (
         .clk                  (clk),
         .reset_n              (reset_n),
         .linear_addr          (tlb_lin_addr),
@@ -369,6 +379,14 @@ module z486_mmu_arb #(
         .update_dirty         (pw_dirty),
         .update_dev           (memmap_page_dev(pw_pfn)),
         .update_pcd           (pw_pcd),
+        .update_pwt           (pw_pwt),
+        .tlbt_lookup          (tlbt_go && tlbt_tr6_r[0]),
+        .tlbt_write           (tlbt_go && !tlbt_tr6_r[0]),
+        .tlbt_tr6             (tlbt_tr6_r),
+        .tlbt_tr7             (tlbt_tr7_r),
+        .tlbt_dev             (memmap_page_dev(tlbt_tr7_r[31:12])),
+        .tlbt_tr6_out         (tlbt_tr6_out),
+        .tlbt_tr7_out         (tlbt_tr7_out),
         .invalidate_all       (tlb_flush_all),
         .invalidate_page      (tlb_invlpg_valid),
         .invalidate_vpn       (tlb_invlpg_lin[31:12])
@@ -473,10 +491,34 @@ module z486_mmu_arb #(
         MS_IC_CHK      = 4'd11,
         MS_IC_WALK     = 4'd12,
         MS_IC_REQ      = 4'd13,
-        MS_IC_WAIT     = 4'd14
+        MS_IC_WAIT     = 4'd14,
+        MS_TLBT        = 4'd15
     } mstate_t;
 
     mstate_t mstate;
+
+    // TR6 command: latched, then run from MS_IDLE ahead of a prefetch walk.
+    // In MS_TLBT the lookup port holds TR6's linear address.
+    logic        tlbt_pend_r;
+    logic [31:0] tlbt_tr6_r, tlbt_tr7_r;
+    wire         tlbt_go = ENABLE_TLB_TEST && (mstate == MS_TLBT);
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            tlbt_pend_r <= 1'b0;
+            tlbt_tr6_r  <= 32'd0;
+            tlbt_tr7_r  <= 32'd0;
+            tlbt_done   <= 1'b0;
+        end else begin
+            tlbt_done <= tlbt_go;
+            if (ENABLE_TLB_TEST && tlbt_req) begin
+                tlbt_pend_r <= 1'b1;
+                tlbt_tr6_r  <= tlbt_tr6;
+                tlbt_tr7_r  <= tlbt_tr7;
+            end else if (tlbt_go) begin
+                tlbt_pend_r <= 1'b0;
+            end
+        end
+    end
 
     // Dedicated VIPT vs Authoritative Segment Checkers (eliminates MS_CHK_P0 -> VIPT -> can_accept_d2 cone!)
     // VIPT data accesses only index ES..GS (0..5), decoupling TR(6)/LDTR(7) from VIPT segment check!
@@ -633,7 +675,7 @@ module z486_mmu_arb #(
 
     assign pf_ic_accepted = ic_fast_can_issue ? icache_req_accepted
                                               : (!ic_fast_hit && !ic_fast_busy &&
-                                                 (mstate == MS_IDLE) && !(auth_req && !auth_done) &&
+                                                 (mstate == MS_IDLE) && !(auth_req && !auth_done) && !tlbt_pend_r &&
                                                  !fast_st_miss_launch && !fast_rd_miss_launch && pf_ic_req);
     assign pf_ic_done     = ic_fast_done || ic_slow_done || pf_ic_done_r;
     assign pf_ic_pfault   = (ic_fast_done || ic_slow_done) ? 1'b0 : pf_ic_pfault_r;
@@ -846,7 +888,7 @@ module z486_mmu_arb #(
                 ic_fast_busy <= 1'b1;
             end
 
-            if (tlb_flush_all || tlb_invlpg_valid || !cr0_pg) begin
+            if (tlb_flush_all || tlb_invlpg_valid || !cr0_pg || (tlbt_go && !tlbt_tr6_r[0])) begin
                 wr_tlb_v <= 2'b00;
                 itlb_v   <= 2'b00;
             end else begin
@@ -992,12 +1034,17 @@ module z486_mmu_arb #(
                         p0_pcd_r   <= 1'b0;   // a sidecar hit: the sidecar holds no PCD page
                         asplit_r   <= 1'b0;
                         mstate     <= MS_CHUNK_REQ;
+                    end else if (tlbt_pend_r) begin
+                        tlb_lin_addr_r <= tlbt_tr6_r;
+                        mstate         <= MS_TLBT;
                     end else if (pf_ic_req && !ic_fast_hit && !ic_fast_busy) begin
                         ic_lin_r       <= pf_ic_lin;
                         tlb_lin_addr_r <= pf_ic_lin;
                         mstate         <= MS_IC_CHK;
                     end
                 end
+
+                MS_TLBT: mstate <= MS_IDLE;
 
                 // --- Page 0 Translation (registered segment check runs in parallel with TLB!) ---
                 MS_CHK_P0: begin

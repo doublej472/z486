@@ -7,6 +7,11 @@
 
 module paging_tlb
     import z486_pkg::*;
+#(
+    // The Intel486 TLB test registers (TR6/TR7, PRM 10.3): 0 leaves the
+    // tlbt_* inputs inert.
+    parameter bit ENABLE_TLB_TEST = 1'b1
+)
 (
     input               clk,
     input               reset_n,
@@ -54,6 +59,19 @@ module paging_tlb
     input               update_dirty,
     input               update_dev,       // device page (z486_mmu_arb memmap_page_dev)
     input               update_pcd,       // PTE.PCD
+    input               update_pwt,       // PTE.PWT (reported through TR7)
+
+    // TR6/TR7 test commands (Intel486 PRM 10.3). The lookup port holds TR6's
+    // linear address in the cycle tlbt_lookup or tlbt_write is high: a write
+    // installs TR6/TR7 in way TR7.REP (TR7.PL=1) or the PLRU victim, a lookup
+    // registers the TR6/TR7 images its result loads.
+    input               tlbt_lookup,
+    input               tlbt_write,
+    input        [31:0] tlbt_tr6,
+    input        [31:0] tlbt_tr7,
+    input               tlbt_dev,         // device page for an installed PFN
+    output reg   [31:0] tlbt_tr6_out,
+    output reg   [31:0] tlbt_tr7_out,
 
     // Invalidate all entries (on CR3 write)
     input               invalidate_all,
@@ -76,6 +94,7 @@ reg user_q     [7:0][3:0];
 reg dirty_q    [7:0][3:0];
 reg vga_mem    [7:0][3:0];
 reg pcd_q      [7:0][3:0];
+reg pwt_q      [7:0][3:0];
 
 reg [2:0] plru [7:0];
 
@@ -92,8 +111,14 @@ wire [16:0] lookup_tag = lookup_vpn[19:3];       // Tag: VPN[19:3]
 wire [2:0]  update_set = update_vpn[2:0];
 wire [16:0] update_tag = update_vpn[19:3];
 wire [2:0]  invalidate_set = invalidate_vpn[2:0];
-wire        tlb_write = reset_n && !invalidate_all && !invalidate_page && update_valid;
+wire        tlbt_wr = ENABLE_TLB_TEST && tlbt_write;
+wire        tlb_write = reset_n && !invalidate_all && !invalidate_page && (update_valid || tlbt_wr);
 wire [1:0]  victim_way;
+wire [1:0]  tlbt_way;
+wire [1:0]  write_way = tlbt_wr ? tlbt_way : victim_way;
+wire [2:0]  write_set = tlbt_wr ? tlbt_tr6[14:12] : update_set;
+wire [16:0] write_tag = tlbt_wr ? tlbt_tr6[31:15] : update_tag;
+wire [19:0] write_pfn = tlbt_wr ? tlbt_tr7[31:12] : update_pfn;
 
 logic [16:0] lookup_tag_q [4];
 logic [19:0] lookup_pfn_q [4];
@@ -105,17 +130,17 @@ logic [19:0] lookup_pfn_q [4];
 `Z486_DISTRIBUTED_RAM reg [36:0] lookup_copy2 [0:7];
 `Z486_DISTRIBUTED_RAM reg [36:0] lookup_copy3 [0:7];
 always_ff @(posedge clk) begin
-    if (tlb_write && victim_way == 2'd0) begin
-        lookup_copy0[update_set] <= {update_tag, update_pfn};
+    if (tlb_write && write_way == 2'd0) begin
+        lookup_copy0[write_set] <= {write_tag, write_pfn};
     end
-    if (tlb_write && victim_way == 2'd1) begin
-        lookup_copy1[update_set] <= {update_tag, update_pfn};
+    if (tlb_write && write_way == 2'd1) begin
+        lookup_copy1[write_set] <= {write_tag, write_pfn};
     end
-    if (tlb_write && victim_way == 2'd2) begin
-        lookup_copy2[update_set] <= {update_tag, update_pfn};
+    if (tlb_write && write_way == 2'd2) begin
+        lookup_copy2[write_set] <= {write_tag, write_pfn};
     end
-    if (tlb_write && victim_way == 2'd3) begin
-        lookup_copy3[update_set] <= {update_tag, update_pfn};
+    if (tlb_write && write_way == 2'd3) begin
+        lookup_copy3[write_set] <= {write_tag, write_pfn};
     end
 end
 assign {lookup_tag_q[0], lookup_pfn_q[0]} = lookup_copy0[lookup_set];
@@ -183,7 +208,8 @@ wire vipt_scrub_write = vipt_scrub && !invalidate_page && !update_valid &&
 // {epoch, VPN tag[19:8], PFN[19:0], writable, user, dirty, VGA}
 `Z486_BLOCK_RAM_NO_RW_CHECK reg [39:0] vipt_tlb [0:VIPT_TLB_ENTRIES-1];
 reg [39:0] vipt_tlb_q;
-wire       vipt_mutation = invalidate_all || invalidate_page || update_valid ||
+wire       vipt_flush_all = invalidate_all || tlbt_wr;
+wire       vipt_mutation = vipt_flush_all || invalidate_page || update_valid ||
                            vipt_refill_write || vipt_scrub_write;
 
 always_ff @(posedge clk) begin
@@ -207,7 +233,7 @@ always_ff @(posedge clk or negedge reset_n) begin
         vipt_scrub <= 1'b1;
         vipt_scrub_index <= '0;
     end else begin
-        if (invalidate_all) begin
+        if (vipt_flush_all) begin
             vipt_epoch <= (vipt_epoch == 4'd14) ? 4'd0 : vipt_epoch + 4'd1;
             if (vipt_epoch == 4'd14) begin
                 // Restart: entries written since the scrub began may carry
@@ -216,7 +242,7 @@ always_ff @(posedge clk or negedge reset_n) begin
                 vipt_scrub_index <= '0;
             end
         end
-        if (vipt_scrub_write && !(invalidate_all && vipt_epoch == 4'd14)) begin
+        if (vipt_scrub_write && !(vipt_flush_all && vipt_epoch == 4'd14)) begin
             vipt_scrub_index <= vipt_scrub_index + 1'b1;
             if (&vipt_scrub_index)
                 vipt_scrub <= 1'b0;
@@ -267,7 +293,7 @@ reg                        vipt_valid_ref_q;
 always_ff @(posedge clk) begin
     if (!reset_n)
         vipt_valid_ref <= '0;
-    else if (invalidate_all)
+    else if (vipt_flush_all)
         vipt_valid_ref <= '0;
     else if (invalidate_page)
         vipt_valid_ref[invalidate_vpn[7:0]] <= 1'b0;
@@ -313,7 +339,7 @@ assign victim_way = hit0 ? 2'd0 :
 
 // synthesis translate_off
 always @(posedge clk)
-    if (reset_n && update_valid && update_vpn != lookup_vpn)
+    if (reset_n && update_valid && (update_vpn != lookup_vpn || tlbt_lookup || tlbt_write))
         $fatal(1, "TLB refill vpn %05x differs from the registered lookup %05x",
                update_vpn, lookup_vpn);
 // synthesis translate_on
@@ -350,7 +376,7 @@ always_ff @(posedge clk or negedge reset_n) begin
         valid_q[invalidate_set][3] <= 1'b0;
     end else begin
         // Update PLRU on hit (point away from accessed way in the hit set)
-        if (hit) begin
+        if (hit && !(ENABLE_TLB_TEST && (tlbt_lookup || tlbt_write))) begin
             case (hit_way)
                 2'd0: begin plru[lookup_set][0] <= 1'b1; plru[lookup_set][1] <= 1'b1; end
                 2'd1: begin plru[lookup_set][0] <= 1'b1; plru[lookup_set][1] <= 1'b0; end
@@ -359,19 +385,21 @@ always_ff @(posedge clk or negedge reset_n) begin
             endcase
         end
 
-        // Insert new entry from page walker
-        if (update_valid) begin
-            valid_q[update_set][victim_way]    <= 1'b1;
-            writable_q[update_set][victim_way] <= update_writable;
-            user_q[update_set][victim_way]     <= update_user;
-            dirty_q[update_set][victim_way]    <= update_dirty;
-            vga_mem[update_set][victim_way]    <= update_dev;
-            pcd_q[update_set][victim_way]      <= update_pcd;
-            case (victim_way)
-                2'd0: begin plru[update_set][0] <= 1'b1; plru[update_set][1] <= 1'b1; end
-                2'd1: begin plru[update_set][0] <= 1'b1; plru[update_set][1] <= 1'b0; end
-                2'd2: begin plru[update_set][0] <= 1'b0; plru[update_set][2] <= 1'b1; end
-                2'd3: begin plru[update_set][0] <= 1'b0; plru[update_set][2] <= 1'b0; end
+        // Insert new entry from page walker or a TR6 write (TR6: V bit 11,
+        // D 10, U 8, W 6; TR7: PCD 11, PWT 10)
+        if (update_valid || tlbt_wr) begin
+            valid_q[write_set][write_way]    <= tlbt_wr ? tlbt_tr6[11] : 1'b1;
+            writable_q[write_set][write_way] <= tlbt_wr ? tlbt_tr6[6]  : update_writable;
+            user_q[write_set][write_way]     <= tlbt_wr ? tlbt_tr6[8]  : update_user;
+            dirty_q[write_set][write_way]    <= tlbt_wr ? tlbt_tr6[10] : update_dirty;
+            vga_mem[write_set][write_way]    <= tlbt_wr ? tlbt_dev     : update_dev;
+            pcd_q[write_set][write_way]      <= tlbt_wr ? tlbt_tr7[11] : update_pcd;
+            pwt_q[write_set][write_way]      <= tlbt_wr ? tlbt_tr7[10] : update_pwt;
+            case (write_way)
+                2'd0: begin plru[write_set][0] <= 1'b1; plru[write_set][1] <= 1'b1; end
+                2'd1: begin plru[write_set][0] <= 1'b1; plru[write_set][1] <= 1'b0; end
+                2'd2: begin plru[write_set][0] <= 1'b0; plru[write_set][2] <= 1'b1; end
+                2'd3: begin plru[write_set][0] <= 1'b0; plru[write_set][2] <= 1'b0; end
             endcase
 
             // synthesis translate_off
@@ -380,6 +408,51 @@ always_ff @(posedge clk or negedge reset_n) begin
                          update_vpn, update_pfn, update_writable, update_user, update_set, victim_way);
             // synthesis translate_on
         end
+    end
+end
+
+// TR6 lookup (Intel486 PRM 10.3.2): an entry matches when its V equals TR6.V,
+// its tag TR6's, and each attribute its TR6 pair allows (bit set: the pair's
+// first bit, clear: its second; D 10/9, U 8/7, W 6/5). PL reports exactly one
+// match, TR7 its PFN, PCD, PWT and way, and LRU the set's state before.
+function automatic logic tlbt_attr_ok(input logic bit_v, input logic want_set,
+                                      input logic want_clear);
+    tlbt_attr_ok = bit_v ? want_set : want_clear;
+endfunction
+logic [3:0] tlbt_match;
+always_comb begin
+    for (int w = 0; w < 4; w++)
+        tlbt_match[w] = (valid_q[lookup_set][w] == tlbt_tr6[11]) &&
+                        (lookup_tag_q[w] == lookup_tag) &&
+                        tlbt_attr_ok(dirty_q[lookup_set][w],    tlbt_tr6[10], tlbt_tr6[9]) &&
+                        tlbt_attr_ok(user_q[lookup_set][w],     tlbt_tr6[8],  tlbt_tr6[7]) &&
+                        tlbt_attr_ok(writable_q[lookup_set][w], tlbt_tr6[6],  tlbt_tr6[5]);
+end
+wire       tlbt_one = (tlbt_match == 4'b0001) || (tlbt_match == 4'b0010) ||
+                      (tlbt_match == 4'b0100) || (tlbt_match == 4'b1000);
+wire [1:0] tlbt_hit_way = tlbt_match[0] ? 2'd0 : tlbt_match[1] ? 2'd1 :
+                          tlbt_match[2] ? 2'd2 : 2'd3;
+wire [2:0] tlbt_plru = plru[lookup_set];
+assign tlbt_way = tlbt_tr7[4] ? tlbt_tr7[3:2] :
+                  plru[write_set][0] ? (plru[write_set][2] ? 2'd3 : 2'd2) :
+                                       (plru[write_set][1] ? 2'd1 : 2'd0);
+always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+        tlbt_tr6_out <= 32'd0;
+        tlbt_tr7_out <= 32'd0;
+    end else if (ENABLE_TLB_TEST && tlbt_lookup) begin
+        tlbt_tr7_out <= {tlbt_one ? lookup_pfn_q[tlbt_hit_way] : tlbt_tr7[31:12],
+                         tlbt_one && pcd_q[lookup_set][tlbt_hit_way],
+                         tlbt_one && pwt_q[lookup_set][tlbt_hit_way],
+                         tlbt_plru, 2'b00, tlbt_one,
+                         tlbt_one ? tlbt_hit_way : 2'b00, 2'b00};
+        tlbt_tr6_out <= tlbt_one
+            ? {tlbt_tr6[31:12], valid_q[lookup_set][tlbt_hit_way],
+               dirty_q[lookup_set][tlbt_hit_way],    !dirty_q[lookup_set][tlbt_hit_way],
+               user_q[lookup_set][tlbt_hit_way],     !user_q[lookup_set][tlbt_hit_way],
+               writable_q[lookup_set][tlbt_hit_way], !writable_q[lookup_set][tlbt_hit_way],
+               tlbt_tr6[4:0]}
+            : tlbt_tr6;
     end
 end
 

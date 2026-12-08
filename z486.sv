@@ -16,6 +16,8 @@ module z486
     // INVD and WBINVD invalidate both L1s (Intel486 PRM: INVD/WBINVD flush the
     // internal cache) after draining posted stores; 0 = drain only.
     parameter bit INSN_CACHE_FLUSH = 1'b1,
+    // TR6/TR7 drive the TLB (Intel486 PRM 10.3); 0 keeps them plain registers.
+    parameter bit ENABLE_TLB_TEST = 1'b1,
     // Memory-map template (z486_memmap.svh; the PC-98 map: z486_pc98_preset.svh)
     `Z486_MEMMAP_PARAMS
 )
@@ -630,6 +632,12 @@ module z486
     // walk's done kept until the instruction retires. The walk also kills the
     // loop cache (registered busy).
     logic         wbinvd_req_r, wbinvd_done_r, cache_flush_busy_q;
+    // Test registers TR3-TR7 (Intel486 PRM 10.1, 10.3). A TR6 write runs a
+    // TLB command (tlbt_req_r, its TR6 image in tlbt_tr6_val_r); a TR5 write
+    // with CTL=11 invalidates the cache. Either waits in EX_WBINVD_DRN.
+    logic [31:0]  TR3, TR4, TR5, TR6, TR7;
+    logic         tlbt_req_r, tlbt_done, tlbt_wait_r, tlbt_seen_r, cflush_wait_r;
+    logic [31:0]  tlbt_tr6_val_r, tlbt_tr6_out, tlbt_tr7_out;
     always_ff @(posedge clk or negedge reset_n)
         if (!reset_n) begin
             wbinvd_done_r      <= 1'b0;
@@ -639,8 +647,12 @@ module z486
             if (ex_state != EX_WBINVD_DRN) wbinvd_done_r <= 1'b0;
             else if (cache_flush_done)     wbinvd_done_r <= 1'b1;
         end
+    always_ff @(posedge clk or negedge reset_n)
+        if (!reset_n)                       tlbt_seen_r <= 1'b0;
+        else if (ex_state != EX_WBINVD_DRN) tlbt_seen_r <= 1'b0;
+        else if (tlbt_done)                 tlbt_seen_r <= 1'b1;
     assign        ic_inv_all  = tlb_flush_all || tlb_invlpg_valid || ic_inv_a20 ||
-                                cache_flush_busy_q;
+                                cache_flush_busy_q || tlbt_done;
     logic              dbg_data_clear;
     wire  [3:0]        dbg_data_match;
     wire               dbg_data_trap_hit;
@@ -672,7 +684,7 @@ module z486
     wire  [63:0]       mmu_auth_rdata64;
     wire  [31:0]       mmu_auth_lin;
 
-    z486_mmu_arb #(`Z486_MEMMAP_PASS) mmu_inst (
+    z486_mmu_arb #(`Z486_MEMMAP_PASS, .ENABLE_TLB_TEST(ENABLE_TLB_TEST)) mmu_inst (
         .clk                               (clk),
         .reset_n                           (reset_n),
         .win0_unmapped                     (win0_unmapped),
@@ -693,6 +705,12 @@ module z486
         .dbg_data_trap_hit_out             (dbg_data_trap_hit),
         .tlb_flush_all                     (tlb_flush_all),
         .tlb_invlpg_valid                  (tlb_invlpg_valid),
+        .tlbt_req                          (tlbt_req_r),
+        .tlbt_tr6                          (tlbt_tr6_val_r),
+        .tlbt_tr7                          (TR7),
+        .tlbt_done                         (tlbt_done),
+        .tlbt_tr6_out                      (tlbt_tr6_out),
+        .tlbt_tr7_out                      (tlbt_tr7_out),
         .tlb_invlpg_lin                    (tlb_invlpg_lin),
         .d2_vipt_preread                   (d2_vipt_preread),
         .d2_vipt_lin                       (d2_vipt_lin),
@@ -2064,8 +2082,11 @@ module z486
                                    (ex_uop.op == OP_SYS_OP && ex_uop.imm15 == SYS_WAIT_FPU);
     wire       cur_is_pm_op      = ex_is_pm_op_r;
     wire       cur_is_aam_op     = (ex_uop.op == OP_BCD && ex_uop.imm15 == BCD_AAM);
+    wire       cur_is_movtr      = (ex_uop.op == OP_SYS_OP && ex_uop.imm15 == SYS_MOV_TO_TR &&
+                                    ex_mar.reg_f >= 3'd3);
     wire       cur_is_wbinvd     = (ex_uop.op == OP_SYS_OP &&
-                                    (ex_uop.imm15 == SYS_WBINVD || ex_uop.imm15 == SYS_INVD));
+                                    (ex_uop.imm15 == SYS_WBINVD || ex_uop.imm15 == SYS_INVD)) ||
+                                   cur_is_movtr;
     wire       cur_is_latch_wb   = ex_is_latch_wb_r;
     wire       cur_is_multi_ex   = ex_is_multi_ex_r;
 
@@ -2645,7 +2666,13 @@ module z486
                     end
                     SYS_MOV_FROM_TR: begin
                         if (cidx < 3'd3) begin core_do_fault_c = 1'b1; core_fast_fault_c = 1'b1; core_fvec_c = 8'd6; end
-                        else core_res_c = 32'd0;
+                        else case (cidx)
+                            3'd3:    core_res_c = TR3;
+                            3'd4:    core_res_c = TR4;
+                            3'd5:    core_res_c = TR5;
+                            3'd6:    core_res_c = TR6;
+                            default: core_res_c = TR7;
+                        endcase
                     end
                     SYS_MOV_TO_TR: begin
                         core_sup_wb_c = 1'b1;
@@ -3194,8 +3221,9 @@ module z486
                 ret_br_ind   = 1'b0;
                 ret_force_fl = 1'b1;
                 ret_hlt_next = halted;
-                if (INSN_CACHE_FLUSH ? (wbinvd_done_r || cache_flush_done)
-                                     : dcache_stores_drained)
+                if (tlbt_wait_r ? tlbt_seen_r :
+                    cflush_wait_r ? (wbinvd_done_r || cache_flush_done) :
+                    dcache_stores_drained)
                     ret_fire = 1'b1;
             end
 
@@ -3475,7 +3503,8 @@ module z486
                                         (cand_uop_in.op == OP_FLAGS_CTL && cand_uop_in.imm15 == FCTL_IRET_COMMIT && pe && !vm);
     wire         cand_is_aam_op       = (cand_uop_in.op == OP_BCD && cand_uop_in.imm15 == BCD_AAM);
     wire         cand_is_wbinvd       = (cand_uop_in.op == OP_SYS_OP &&
-                                         (cand_uop_in.imm15 == SYS_WBINVD || cand_uop_in.imm15 == SYS_INVD));
+                                         (cand_uop_in.imm15 == SYS_WBINVD || cand_uop_in.imm15 == SYS_INVD ||
+                                          (cand_uop_in.imm15 == SYS_MOV_TO_TR && cand_mar_in.reg_f >= 3'd3)));
     wire         cand_seg_or_sys_op   = (cand_uop_in.op == OP_SEG_LOAD_RM) || cand_is_pm_op ||
                                         (cand_uop_in.op == OP_FLAGS_CTL)   || (cand_uop_in.op == OP_SYS_OP) ||
                                         (cand_uop_in.op == OP_EVENT_OP)    || (cand_uop_in.op == OP_BOUND);
@@ -3772,6 +3801,11 @@ module z486
             CR0            <= 32'h0000_0010;
             CR2            <= 32'd0;
             CR3            <= 32'd0;
+            TR3            <= 32'd0;
+            TR4            <= 32'd0;
+            TR5            <= 32'd0;
+            TR6            <= 32'd0;
+            TR7            <= 32'd0;
             for (int i = 0; i < 4; i++) DR03[i] <= 32'd0;
             DR6            <= 32'hFFFF_0FF0;
             DR7            <= 32'h0000_0400;
@@ -3934,6 +3968,10 @@ module z486
             pm_wait_mode_r     <= 2'd0;
             ex_need_cs_flush_r <= 1'b0;
             wbinvd_req_r       <= 1'b0;
+            tlbt_req_r         <= 1'b0;
+            tlbt_wait_r        <= 1'b0;
+            cflush_wait_r      <= 1'b0;
+            tlbt_tr6_val_r     <= 32'd0;
             smc_pending_r      <= 1'b0;
             dr7_any_en_r       <= 1'b0;
             skid_valid         <= 1'b0;
@@ -4000,6 +4038,7 @@ module z486
             logic [3:0] auth_mode;
             logic [2:0] pri_mode;
             wbinvd_req_r <= 1'b0;
+            tlbt_req_r   <= 1'b0;
             do_dispatch_non_retire = 1'b0;
             load_cand_ex           = 1'b0;
             load_sec_vipt          = 1'b0;
@@ -4523,7 +4562,13 @@ module z486
                 end else if (cur_is_wbinvd) begin
                     ex_need_cs_flush_r <= 1'b1;
                     ex_state           <= EX_WBINVD_DRN;
-                    wbinvd_req_r       <= INSN_CACHE_FLUSH;
+                    cflush_wait_r      <= cur_is_movtr ? ((ex_mar.reg_f == 3'd5) && (cur_src_a[1:0] == 2'b11))
+                                                       : INSN_CACHE_FLUSH;
+                    wbinvd_req_r       <= cur_is_movtr ? ((ex_mar.reg_f == 3'd5) && (cur_src_a[1:0] == 2'b11))
+                                                       : INSN_CACHE_FLUSH;
+                    tlbt_wait_r        <= ENABLE_TLB_TEST && cur_is_movtr && (ex_mar.reg_f == 3'd6);
+                    tlbt_req_r         <= ENABLE_TLB_TEST && cur_is_movtr && (ex_mar.reg_f == 3'd6);
+                    tlbt_tr6_val_r     <= cur_src_a & 32'hFFFF_FFE1;
                 end else if (core_fast_fault_c) begin
                     if (core_gd_c) begin
                         DR6     <= DR6 | 32'h0000_2000;
@@ -4586,6 +4631,27 @@ module z486
             end
 
             // Non-memory architectural side effects (decoupled from VIPT seg check / cache hit!)
+            // MOV TRn retires from EX_WBINVD_DRN (it waits for a TR6 TLB
+            // command or a TR5 cache invalidate there).
+            if ((ex_state == EX_WBINVD_DRN) && ret_fire && cur_is_movtr) begin
+                // Writable bits: Intel486 PRM 10.1 (TR4 tag 31:11 and valid 10,
+                // TR5 10:0, TR6 31:5 and C, TR7 31:10, 4:2).
+                case (ex_mar.reg_f)
+                    3'd3: TR3 <= cur_src_a;
+                    3'd4: TR4 <= cur_src_a & 32'hFFFF_FC00;
+                    3'd5: TR5 <= cur_src_a & 32'h0000_07FF;
+                    3'd6: begin
+                        if (ENABLE_TLB_TEST && cur_src_a[0]) begin
+                            TR6 <= tlbt_tr6_out;
+                            TR7 <= tlbt_tr7_out;
+                        end else begin
+                            TR6 <= cur_src_a & 32'hFFFF_FFE1;
+                        end
+                    end
+                    3'd7: TR7 <= cur_src_a & 32'hFFFF_FC1C;
+                    default: ;
+                endcase
+            end
             if (ret_fire_nomem) begin
                 logic [31:0] ncr0_c;
                 logic [2:0]  sidx_rm_c, cidx_c, inv_s_c;
