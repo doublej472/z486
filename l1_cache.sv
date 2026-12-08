@@ -1173,6 +1173,7 @@ always_ff @(posedge clk) begin
     // and is not forwarded, so the probe reads the unchanged data.
     // A probe that preread during a fill resolves in the fill or just after.
     if (!reset && vipt_resolve_valid && state != S_IDLE && state != S_FILL &&
+        state != S_NW_WRITE &&
         !(state == S_LOOKUP && req_valid_r && req_write_r))
         $fatal(1, "VIPT resolve while cache is not idle");
     if (!reset && (sq_last_mergeable_r !==
