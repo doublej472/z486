@@ -117,7 +117,8 @@ CPP_X87_FIFO_SRCS := sim_main_x87_transfer_fifo.cpp
 .PHONY: all build roms test test-simple test-full test-386 test-protected \
         test-l1-cache test-l1-icache test-memory-order test-shared-mailbox \
         test-x87-sequencer test-x87-executor test-x87-testfloat test-x87-fifo \
-        test-x87-core test-x87-integration test-x87-integer timing dhrystone dhrystone-pc98 clean help
+        test-x87-core test-x87-integration test-x87-integer timing dhrystone dhrystone-pc98 clean help \
+        test-pc98-map test-bigmem
 
 all: build
 
@@ -145,6 +146,22 @@ obj_dir_x87/Vtb_protected_mode: $(RTL_SRCS) $(RTL_DEPS) $(TB_PROT_SRCS) $(CPP_PR
 	$(VERILATOR) $(VFLAGS) --Mdir obj_dir_x87 -GENABLE_X87=1 --top-module tb_protected_mode \
 		$(TB_PROT_SRCS) $(RTL_SRCS) $(CPP_PROT_SRCS)
 	@echo "Build complete: obj_dir_x87/Vtb_protected_mode"
+
+# The PC-98 memory map (z486_pc98_preset.svh, RAM bound at the bench's 1 MiB).
+obj_dir_pc98/Vtb_protected_mode: $(RTL_SRCS) $(RTL_DEPS) $(TB_PROT_SRCS) $(CPP_PROT_SRCS)
+	@echo "Building PC-98 map protected mode testbench with Verilator..."
+	cp -f $(Z486_DIR)/*.hex .
+	$(VERILATOR) $(VFLAGS) --Mdir obj_dir_pc98 -GPC98_MAP=1 -GMEM_SIZE=1048576 --top-module tb_protected_mode \
+		$(TB_PROT_SRCS) $(RTL_SRCS) $(CPP_PROT_SRCS)
+	@echo "Build complete: obj_dir_pc98/Vtb_protected_mode"
+
+# 4 MiB of bench memory: an A20 alias above 1 MiB with its own backing.
+obj_dir_bigmem/Vtb_protected_mode: $(RTL_SRCS) $(RTL_DEPS) $(TB_PROT_SRCS) $(CPP_PROT_SRCS)
+	@echo "Building 4 MiB protected mode testbench with Verilator..."
+	cp -f $(Z486_DIR)/*.hex .
+	$(VERILATOR) $(VFLAGS) --Mdir obj_dir_bigmem -GMEM_SIZE=4194304 --top-module tb_protected_mode \
+		$(TB_PROT_SRCS) $(RTL_SRCS) $(CPP_PROT_SRCS)
+	@echo "Build complete: obj_dir_bigmem/Vtb_protected_mode"
 
 obj_dir_quake/Vtb_protected_mode: $(RTL_SRCS) $(RTL_DEPS) $(TB_PROT_SRCS) $(CPP_QUAKE_SNAPSHOT_SRCS)
 	@echo "Building 64MB workload snapshot replay..."
@@ -359,6 +376,27 @@ test-x87-integer: obj_dir_x87_int/Vtb_z486
 	Z486_TESTBENCH=$(CURDIR)/obj_dir_x87_int/Vtb_z486 ./test_singlestep_real.py --no-color
 	Z486_TESTBENCH=$(CURDIR)/obj_dir_x87_int/Vtb_z486 ./test_singlestep_protected.py -nt
 
+# The PC-98 map programs (requires_pc98_map): code and data in the device
+# aperture, window 0 and the high alias, A20, posted stores and device RMW
+# reads, each with the line-fill model, the narrow one (+no_line_fill) and
+# the earliest responses (+zero_wait).
+PC98_MAP_TESTS := pc98_direct_code pc98_noalloc_code hz_nonalloc_target pc98_high_alias rmw_device_reads pc98_a20_bit20 pc98_direct_read_shapes pc98_store_post pc98_store_post_win0 pc98_memwin_timing pc98_memwin_timing_nopg
+PC98_MAP_RUN := Z486_PC98_MAP=1 Z486_TESTBENCH=$(CURDIR)/obj_dir_pc98/Vtb_protected_mode ./test_protected_mode.py --strict $(PC98_MAP_TESTS)
+test-pc98-map: obj_dir_pc98/Vtb_protected_mode
+	$(PC98_MAP_RUN)
+	SIM_PLUSARGS=+no_line_fill $(PC98_MAP_RUN)
+	SIM_PLUSARGS=+zero_wait $(PC98_MAP_RUN)
+	SIM_PLUSARGS="+zero_wait +no_line_fill" $(PC98_MAP_RUN)
+
+# Programs that need bench memory above 1 MiB (requires_bigmem).
+BIGMEM_TESTS := hz_spec_a20_rm
+test-bigmem: obj_dir_bigmem/Vtb_protected_mode
+	Z486_BIGMEM=1 Z486_TESTBENCH=$(CURDIR)/obj_dir_bigmem/Vtb_protected_mode ./test_protected_mode.py --strict $(BIGMEM_TESTS)
+
+# `make -s print-VAR` prints a variable (e.g. PC98_MAP_TESTS) for scripts.
+print-%:
+	@echo $($*)
+
 timing: obj_dir_x87/Vtb_protected_mode
 	python3 run_timing.py $(TIMING_ARGS)
 
@@ -375,6 +413,8 @@ clean:
 	rm -rf obj_dir_x87_fifo
 	rm -rf obj_dir_x87_core
 	rm -rf obj_dir_x87
+	rm -rf obj_dir_pc98
+	rm -rf obj_dir_bigmem
 	rm -rf obj_dir_x87_int
 	rm -rf obj_dir_quake
 	rm -rf obj_dir_quake_trace
@@ -404,6 +444,8 @@ help:
 	@echo "  make test-x87-core         - Run x87 state and transfer unit test"
 	@echo "  make test-x87-testfloat    - Check arithmetic with Berkeley TestFloat"
 	@echo "  make test-x87-integration  - Run x87-enabled CPU protocol tests"
+	@echo "  make test-pc98-map         - Run the PC-98 memory-map programs (four bus models)"
+	@echo "  make test-bigmem           - Run the programs that need 4 MiB of bench memory"
 	@echo "  make timing                - Run 65-kernel instruction & micro-kernel timing suite"
 	@echo "  make dhrystone             - Run Dhrystone benchmark"
 	@echo "  make dhrystone-pc98        - Dhrystone with the PC-98 memory-map template (the PC-9821 core's configuration)"
@@ -448,6 +490,7 @@ test-release:
 	$(MAKE) -j1 obj_dir/Vtb_protected_mode
 	./test_protected_mode.py --strict
 	$(MAKE) -j1 test-protected-throttled test-throttle-rate test-throttle-invariance
+	$(MAKE) -j1 test-pc98-map test-bigmem
 	$(MAKE) -j1 test-simple test-x87-fifo test-x87-core test-x87-executor test-x87-sequencer
 	$(MAKE) -j1 obj_dir_x87/Vtb_protected_mode
 	Z486_ENABLE_X87=1 Z486_TESTBENCH=$(CURDIR)/obj_dir_x87/Vtb_protected_mode ./test_protected_mode.py --strict
