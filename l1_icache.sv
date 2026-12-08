@@ -546,6 +546,12 @@ always_ff @(posedge clk) begin
 
         end
 
+        // A whole-cache walk empties the cache: the stores it drained are in
+        // memory, so no earlier store patch may reach a later fill.
+        if (flush_req && !flush_busy_r)
+            for (int p = 0; p < PATCHQ_DEPTH; p++)
+                patchq_valid[p] <= 1'b0;
+
         // A fill in flight when a flush is asked for is read, not installed.
         if ((state == S_FILL) && flush_block)
             fill_uncached_r <= 1'b1;
