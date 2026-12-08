@@ -20,6 +20,9 @@
 //      line, and is ignored under CR0.CD=1/NW=1: the Intel486 cache operating
 //      modes give CD=1 NW=1 as "invalidations disabled" (Intel 64 and IA-32
 //      SDM Vol. 3A, Table 11-5 'Cache Operating Modes', the Intel486 row).
+//   5. After a walk, a fetch reads the line from memory: no CPU store made
+//      before the walk is merged into the refill (Intel486 PRM: INVD/WBINVD
+//      invalidate the internal cache).
 //
 // WHY IT EXISTS.  The platform may legally hold `cache_flush` as a level until
 // after `cache_flush_done`; INVD/WBINVD may become active in the cycle after
@@ -280,6 +283,19 @@ module tb_cache_flush;
       settle(2);
     end
   endtask
+  // One D-cache write through the demand port.
+  task automatic do_write(input [31:0] a, input [31:0] d);
+    integer n;
+    begin
+      @(negedge clk);
+      req_addr = a; req_write = 1'b1; req_be = 4'hF; req_wdata = d; req_valid = 1'b1;
+      n = 0;
+      while (!req_accepted && n < 100) begin @(negedge clk); n = n + 1; end
+      @(negedge clk); req_valid = 1'b0; req_write = 1'b0;
+      if (n >= 100) begin $display("FAIL write %h timed out", a); errors = errors + 1; end
+      settle(8);
+    end
+  endtask
   // One I-cache line fetch.
   task automatic do_fetch(input [31:0] a);
     integer n;
@@ -455,6 +471,27 @@ module tb_cache_flush;
     check(line_reads == 2 && last_rdata == 32'h4444_4444,
           "CD=1/NW=1: the snoop is ignored and the line still hits");
     @(negedge clk); cache_cd = 1'b0; cache_nw = 1'b0;
+    respond = 1'b0;
+
+    // 10. A CPU store to a line, then the line changes in memory with no
+    //     snoop (a bus master the platform does not snoop), then a walk: the
+    //     next fetch returns memory, not the store made before the walk.
+    $display("== no pre-walk store reaches a post-walk fetch ==");
+    reset_dut();
+    respond = 1'b1;
+    line_reads = 0;
+    mem_word = 32'h6666_6666;
+    do_fetch(32'h0000_0A00);
+    do_write(32'h0000_0A04, 32'h7777_7777);
+    mem_word = 32'h8888_8888;
+    @(negedge clk); cache_flush = 1'b1;
+    @(negedge clk); cache_flush = 1'b0;
+    wait_dones(1, "walk after the store");
+    settle(2);
+    do_fetch(32'h0000_0A00);
+    check(last_line == {4{32'h8888_8888}},
+          "the post-walk fetch returns memory, not the pre-walk store");
+    if (last_line != {4{32'h8888_8888}}) $display("     line=%032x", last_line);
     respond = 1'b0;
 
     if (errors == 0) begin
