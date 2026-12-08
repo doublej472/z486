@@ -100,6 +100,17 @@ module tb_protected_mode #(
         .pulse_i(resp_valid), .pulse_o(resp_valid_h), .stall(resp_backpressure));
 
     wire [31:0] hw_dbg_data;
+    wire        hw_issue_v, hw_event_v, hw_exc_v;
+    wire [31:0] hw_issue_eip;
+    wire [15:0] hw_issue_cs;
+    wire  [7:0] hw_event_vec, hw_exc_vec;
+    // +check_pf_irq_entry (+pf_irq_entry=<handler EIP>): INTR rises when the
+    // CPU reports its first #PF, and the IRQ must be taken at the #PF
+    // handler's first instruction boundary, before that instruction issues.
+    // Observed on the hw_dbg outputs only; no DUT state is read or forced.
+    int unsigned pf_irq_entry_eip = 32'h300;
+    bit pf_irq_requested = 1'b0, pf_irq_entered = 1'b0, pf_irq_handler_issued = 1'b0;
+    initial void'($value$plusargs("pf_irq_entry=%d", pf_irq_entry_eip));
     int unsigned expect_pf_err;
     z486 #(
         .ENABLE_X87(ENABLE_X87),
@@ -147,14 +158,14 @@ module tb_protected_mode #(
         .dbg_x87_state     (),
         .hw_dbg_sel        (5'h19),
         .hw_dbg_data       (hw_dbg_data),
-        .hw_dbg_issue_valid(),
-        .hw_dbg_issue_eip  (),
-        .hw_dbg_issue_cs   (),
+        .hw_dbg_issue_valid(hw_issue_v),
+        .hw_dbg_issue_eip  (hw_issue_eip),
+        .hw_dbg_issue_cs   (hw_issue_cs),
         .hw_dbg_uip        (),
-        .hw_dbg_event_valid(),
-        .hw_dbg_event_vector(),
-        .hw_dbg_exc_valid  (),
-        .hw_dbg_exc_vector (),
+        .hw_dbg_event_valid(hw_event_v),
+        .hw_dbg_event_vector(hw_event_vec),
+        .hw_dbg_exc_valid  (hw_exc_v),
+        .hw_dbg_exc_vector (hw_exc_vec),
         .hw_dbg_halted     (),
         .hw_dbg_fetch_valid(),
         .hw_dbg_fetch_eip  (),
@@ -359,6 +370,9 @@ module tb_protected_mode #(
                                     $fclose(fd);
                                 end
                             end
+                            if ($test$plusargs("check_pf_irq_entry") &&
+                                !(pf_irq_requested && pf_irq_entered && pf_irq_handler_issued))
+                                $fatal(1, "#PF -> IRQ: the run did not reach the #PF handler entry boundary");
                             $display("");
                             $display("========================================");
                             $display("  TEST PASSED!");
@@ -658,6 +672,24 @@ module tb_protected_mode #(
             end
 
             if (dut.i_issue) instruction_count <= instruction_count + 1;
+
+            if ($test$plusargs("check_pf_irq_entry")) begin
+                if (hw_exc_v && (hw_exc_vec == 8'd14) && !pf_irq_requested) begin
+                    intr             <= 1'b1;
+                    pf_irq_requested <= 1'b1;
+                end
+                if (hw_event_v && (hw_event_vec == intr_vector) && pf_irq_requested && !pf_irq_entered) begin
+                    if (pf_irq_handler_issued)
+                        $fatal(1, "#PF -> IRQ: the #PF handler issued before the IRQ was taken");
+                    pf_irq_entered <= 1'b1;
+                end
+                if (hw_issue_v && (hw_issue_cs == 16'h0008) && (hw_issue_eip == pf_irq_entry_eip) &&
+                    pf_irq_requested) begin
+                    if (!pf_irq_entered && !(hw_event_v && (hw_event_vec == intr_vector)))
+                        $fatal(1, "#PF -> IRQ: the #PF handler issued before the IRQ was taken");
+                    pf_irq_handler_issued <= 1'b1;
+                end
+            end
             if (dut.ret_fire) uop_count <= uop_count + 1;
 
             if (stop_eip_valid && dut.i_issue && (dut.CS == stop_cs[15:0]) && (dut.macro_eip == stop_eip)) begin
