@@ -5028,6 +5028,24 @@ module z486
     generate
         if (ENABLE_HW_DEBUG) begin : gen_hw_dbg
             logic [31:0] hw_dbg_mux;
+            // sel 0x19: the last page fault's error code bits U/W/P (Intel486
+            // PRM 9.9.14), held until the next #PF, beside SP. A #PF raised
+            // inside the protected-mode unit carries its code on the fire; any
+            // other #PF's code is the one its exc_notify pulse started with.
+            logic [2:0] pf_err_hold;
+            logic       pm_fire_d;
+            always_ff @(posedge clk or negedge reset_n) begin
+                if (!reset_n) begin
+                    pf_err_hold <= 3'd0;
+                    pm_fire_d   <= 1'b0;
+                end else begin
+                    pm_fire_d <= pm_exc_fire;
+                    if (pm_exc_fire && (pm_exc_fire_vec == 8'd14))
+                        pf_err_hold <= pm_exc_fire_err[2:0];
+                    else if (exc_notify_valid && (exc_notify_vec == 8'd14) && !pm_fire_d)
+                        pf_err_hold <= pm_eerr_r[2:0];
+                end
+            end
             always_comb begin
                 case (hw_dbg_sel)
                     5'h00: hw_dbg_mux = EAX;
@@ -5067,6 +5085,7 @@ module z486
                                          dcache_stores_drained, smc_pending_r, ex_flush_v_r,
                                          ex_br_v_r, ex_br_tk_r, cache_off_req, fast_off_req, 2'd0};
                     5'h18: hw_dbg_mux = dbg_x87_state;
+                    5'h19: hw_dbg_mux = {13'd0, pf_err_hold, ESP[15:0]};
                     default: hw_dbg_mux = 32'd0;
                 endcase
             end

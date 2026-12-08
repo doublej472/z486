@@ -99,11 +99,14 @@ module tb_protected_mode #(
     cpu_pulse_hold hold_resp (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
         .pulse_i(resp_valid), .pulse_o(resp_valid_h), .stall(resp_backpressure));
 
+    wire [31:0] hw_dbg_data;
+    int unsigned expect_pf_err;
     z486 #(
         .ENABLE_X87(ENABLE_X87),
         .ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX),
         .DCACHE_SET_BITS(DCACHE_SET_BITS),
-        .DCACHE_LINE_WRAP(DCACHE_LINE_WRAP)
+        .DCACHE_LINE_WRAP(DCACHE_LINE_WRAP),
+        .ENABLE_HW_DEBUG(1'b1)
     ) dut (
         .clk               (cclk),
         .reset_n           (reset_n),
@@ -142,8 +145,8 @@ module tb_protected_mode #(
         .dbg_pe            (),
         .dbg_vm            (),
         .dbg_x87_state     (),
-        .hw_dbg_sel        (5'd0),
-        .hw_dbg_data       (),
+        .hw_dbg_sel        (5'h19),
+        .hw_dbg_data       (hw_dbg_data),
         .hw_dbg_issue_valid(),
         .hw_dbg_issue_eip  (),
         .hw_dbg_issue_cs   (),
@@ -815,6 +818,15 @@ module tb_protected_mode #(
             end
 
             if (stop_on_hlt && dut.halted) begin
+                // +expect_pf_err=N: debug-tap sel 0x19 holds the last #PF's
+                // error code (bits 18:16) and SP (bits 15:0).
+                if ($value$plusargs("expect_pf_err=%d", expect_pf_err) &&
+                    ((hw_dbg_data[18:16] != expect_pf_err[2:0]) ||
+                     (hw_dbg_data[15:0] != dut.ESP[15:0]))) begin
+                    $display("  TEST FAILED (debug tap)");
+                    $fatal(1, "hw_dbg sel 0x19 reads %08x, expected pf_err=%0d sp=%04x",
+                           hw_dbg_data, expect_pf_err, dut.ESP[15:0]);
+                end
                 $display("  HLT EXECUTED (status=0x%02X, data=0x%08X, uops=0x%08X, cyc=%0d, CS:EIP=%04X:%08X)",
                          test_status, test_data, bench_uops, cycle, dut.CS, dut.EIP);
                 #100; $finish;
