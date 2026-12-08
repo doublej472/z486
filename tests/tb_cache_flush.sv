@@ -16,6 +16,10 @@
 //      stalls forever.
 //   3. An instruction request seen while a walk is already running is queued,
 //      not dropped - including a one-cycle pulse.
+//   4. An external invalidation (EADS#, `snoop_valid`) invalidates a cached
+//      line, and is ignored under CR0.CD=1/NW=1: the Intel486 cache operating
+//      modes give CD=1 NW=1 as "invalidations disabled" (Intel 64 and IA-32
+//      SDM Vol. 3A, Table 11-5 'Cache Operating Modes', the Intel486 row).
 //
 // WHY IT EXISTS.  The platform may legally hold `cache_flush` as a level until
 // after `cache_flush_done`; INVD/WBINVD may become active in the cycle after
@@ -49,6 +53,10 @@ module tb_cache_flush;
 
   // Native whole-L1 flush
   reg         cache_flush = 1'b0;
+  reg         cache_cd = 1'b0;
+  reg         cache_nw = 1'b0;
+  reg  [31:0] snoop_addr = 32'h0;
+  reg         snoop_valid = 1'b0;
   reg         cache_flush_insn = 1'b0;
   wire        cache_flush_busy;
   wire        cache_flush_done;
@@ -78,6 +86,8 @@ module tb_cache_flush;
     .reset_n(reset_n),
     .a20_enable(1'b1),
     .cache_enable(1'b1),
+    .cache_cd(cache_cd),
+    .cache_nw(cache_nw),
     .x87_off(1'b0),
     .win0_unmapped(1'b0),
     .ram_cache_top(32'hffff_ffff),
@@ -136,8 +146,8 @@ module tb_cache_flush;
     .icache_rdata(icache_line),
     .icache_resp_uncached(),
 
-    .snoop_addr(32'h0),
-    .snoop_valid(1'b0),
+    .snoop_addr(snoop_addr),
+    .snoop_valid(snoop_valid),
 
     .cache_flush(cache_flush),
     .cache_flush_insn(cache_flush_insn),
@@ -179,6 +189,11 @@ module tb_cache_flush;
       line_reads <= line_reads + 1;
       resp_dly <= 2'd2;
     end
+  end
+  // Narrow reads (an uncached access) are answered the next cycle.
+  always @(posedge clk) begin
+    resp_valid <= respond && valid && ready && !write && !line_read;
+    din <= mem_word;
   end
 
   // Walk/done monitors.  busy rises once per walk; done is a one-cycle pulse.
@@ -412,6 +427,34 @@ module tb_cache_flush;
     do_fetch(32'h0000_0900);
     check(line_reads == 4 && last_line == {4{32'h2222_2222}},
           "the flushed I-cache line is read again from the bus");
+    respond = 1'b0;
+
+    // 9. EADS#: a snoop of a cached line invalidates it (the next read goes to
+    //    the bus); under CD=1/NW=1 the same snoop is ignored and the valid
+    //    line still hits.
+    $display("== external invalidation, and none under CD=1/NW=1 ==");
+    reset_dut();
+    respond = 1'b1;
+    line_reads = 0;
+    mem_word = 32'h3333_3333;
+    do_read(32'h0000_0C00);
+    mem_word = 32'h4444_4444;
+    @(negedge clk); snoop_addr = 32'h0000_0C00; snoop_valid = 1'b1;
+    @(negedge clk); snoop_valid = 1'b0;
+    settle(4);
+    do_read(32'h0000_0C00);
+    check(line_reads == 2 && last_rdata == 32'h4444_4444,
+          "a snooped line is read again from the bus (NW=0)");
+    mem_word = 32'h5555_5555;
+    @(negedge clk); cache_cd = 1'b1; cache_nw = 1'b1;
+    settle(2);
+    @(negedge clk); snoop_addr = 32'h0000_0C00; snoop_valid = 1'b1;
+    @(negedge clk); snoop_valid = 1'b0;
+    settle(4);
+    do_read(32'h0000_0C00);
+    check(line_reads == 2 && last_rdata == 32'h4444_4444,
+          "CD=1/NW=1: the snoop is ignored and the line still hits");
+    @(negedge clk); cache_cd = 1'b0; cache_nw = 1'b0;
     respond = 1'b0;
 
     if (errors == 0) begin
