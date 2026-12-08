@@ -12,6 +12,9 @@
 `define DHRY_INTERNAL_CPU_CACHE
 `include "z486_types.svh"
 `endif
+`ifdef DHRY_PC98_MAP
+`include "z486_pc98_preset.svh"
+`endif
 
 module tb_dhrystone;
     localparam SEG_ES = 0, SEG_CS = 1, SEG_SS = 2, SEG_DS = 3;
@@ -62,7 +65,13 @@ module tb_dhrystone;
     end
 
 `ifdef Z486_CURRENT_CORE
+`ifdef DHRY_PC98_MAP
+    // The PC-9821 core's configuration: the PC-98 memory-map template and the
+    // runtime RAM bound (32 MiB, the core's default OSD RAM size).
+    z486 #(`Z486_PC98_MAP_PARAMS, .RAM_BOUND_ENABLE(1)) dut (
+`else
     z486 dut (
+`endif
 `else
     z386 dut (
 `endif
@@ -71,7 +80,11 @@ module tb_dhrystone;
 `ifdef Z486_CURRENT_CORE
         .device_mmio_enable(1'b0),
         .device_mmio_base(32'd0),
+`ifdef DHRY_PC98_MAP
+        .win0_unmapped(1'b0), .ram_cache_top(32'h0200_0000),
+`else
         .win0_unmapped(1'b0), .ram_cache_top(32'h0),
+`endif
         .cache_flush(1'b0), .cache_flush_busy(), .cache_flush_done(),
 `endif
         .addr(read_addr),
