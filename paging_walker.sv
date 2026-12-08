@@ -27,6 +27,9 @@ module paging_walker
     output reg          result_writable,
     output reg          result_user,
     output reg          result_dirty,
+    output reg          result_pcd,     // PTE.PCD: the page is not cached
+    output reg          result_pwt,     // PTE.PWT (reported through TR7)
+    output reg          mem_pcd,        // the table read itself is not cached
 
     // Memory interface for page table reads and write-backs
     output reg          mem_rd,
@@ -223,6 +226,11 @@ always_comb begin
     result_writable = 1'b0;
     result_user = 1'b0;
     result_dirty = 1'b0;
+    result_pcd = 1'b0;
+    result_pwt = 1'b0;
+    // Intel486 PRM 4.5.4: CR3.PCD controls the caching of the page directory,
+    // the PDE's PCD that of the page table.
+    mem_pcd = ((state == PW_READ_PDE) || (state == PW_WAIT_PDE)) ? saved_cr3[4] : pde[4];
 
     case (state)
         PW_READ_PDE: begin
@@ -286,6 +294,8 @@ always_comb begin
             result_writable = combined_writable;
             result_user = combined_user;
             result_dirty = pte_dirty || saved_is_write;  // Updated after write-back
+            result_pcd = pte[4];
+            result_pwt = pte[3];
         end
 
         PW_FAULT: begin

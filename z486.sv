@@ -366,6 +366,7 @@ module z486
     wire  [3:0]   dcache_req_be;
     wire  [31:0]  dcache_req_wdata, dcache_direct_wdata;
     wire          dcache_req_is_io, dcache_req_is_inta, dcache_req_is_vga_mem;
+    wire          dcache_req_is_pcd, icache_req_is_pcd;
     wire          dcache_req_accepted, dcache_req_complete, dcache_read_complete;
     wire  [31:0]  dcache_rdata;
 
@@ -554,6 +555,7 @@ module z486
         .dcache_req_is_inta                (dcache_req_is_inta),
         .dcache_req_is_x87                 (1'b0),
         .dcache_req_is_vga_mem             (dcache_req_is_vga_mem),
+        .dcache_req_is_pcd                 (dcache_req_is_pcd),
         .dcache_req_accepted               (dcache_req_accepted),
         .dcache_req_complete               (dcache_req_complete),
         .dcache_read_complete              (dcache_read_complete),
@@ -585,11 +587,14 @@ module z486
         .x87_rdata                         (32'd0),
         .icache_req_valid                  (icache_req_valid),
         .icache_req_phys_addr_raw          (icache_req_phys_addr_raw),
+        .icache_req_is_pcd                 (icache_req_is_pcd),
         .icache_req_accepted               (icache_req_accepted),
         .icache_req_complete               (icache_req_complete),
         .icache_rdata                      (icache_rdata),
         .icache_resp_uncached              (icache_resp_uncached),
         .cache_flush                       (cache_flush),
+        .cache_cd                          (CR0[30]),
+        .cache_nw                          (CR0[29]),
         .cache_flush_insn                  (wbinvd_req_r),
         .cache_flush_busy                  (cache_flush_busy),
         .cache_flush_done                  (cache_flush_done),
@@ -757,6 +762,7 @@ module z486
         .dcache_req_is_io                  (dcache_req_is_io),
         .dcache_req_is_inta                (dcache_req_is_inta),
         .dcache_req_is_vga_mem             (dcache_req_is_vga_mem),
+        .dcache_req_is_pcd                 (dcache_req_is_pcd),
         .dcache_req_accepted               (dcache_req_accepted),
         .dcache_req_complete               (dcache_req_complete),
         .dcache_read_complete              (dcache_read_complete),
@@ -777,6 +783,7 @@ module z486
         .dcache_vipt_resolve_data          (dcache_vipt_resolve_data),
         .icache_req_valid                  (icache_req_valid),
         .icache_req_phys_addr_raw          (icache_req_phys_addr_raw),
+        .icache_req_is_pcd                 (icache_req_is_pcd),
         .icache_req_accepted               (icache_req_accepted),
         .icache_req_complete               (icache_req_complete),
         .icache_rdata                      (icache_rdata)

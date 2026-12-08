@@ -38,6 +38,7 @@ module cache_unit
     input  logic dcache_req_is_io,
     input  logic dcache_req_is_inta,
     input  logic dcache_req_is_vga_mem,
+    input  logic dcache_req_is_pcd,
 
     // Execution core: WR_FAST store and VIPT load/RMW preread
     input  logic fast_store_valid,
@@ -62,6 +63,7 @@ module cache_unit
     // Paging unit: instruction line request (prefetch)
     input  logic icache_req_valid,
     input  logic [31:0] icache_req_phys_addr_raw,
+    input  logic icache_req_is_pcd,
     output logic icache_req_accepted,
     output logic icache_req_complete,
     output logic [127:0] icache_rdata,
@@ -122,6 +124,10 @@ module cache_unit
     // busy is high from the request to the end of the walk; done pulses once
     // per completed walk.
     input  logic cache_flush,
+    // Intel486 PRM 4.5: CR0.CD=1 allocates no new line, valid lines still hit;
+    // CR0.NW=1 keeps a write hit in the cache. PCD (page) allocates no line.
+    input  logic cache_cd,
+    input  logic cache_nw,
     input  logic cache_flush_insn,
     output logic cache_flush_busy,
     output logic cache_flush_done
@@ -488,6 +494,8 @@ l1_cache #(
     // cache above, so accepted D-cache requests need no physical-address
     // aperture decode on their register inputs.
     .cpu_uncacheable(1'b0),
+    .cpu_no_fill(!dcache_cpu_write && (cache_cd || dcache_req_is_pcd)),
+    .cache_nw(cache_nw),
     .cpu_ready(dcache_cpu_ready),
     .cpu_wr_ready(dcache_cpu_wr_ready),
     .store_patch_busy(icache_invalidate_valid || icache_write_snoop_pending),
@@ -542,6 +550,7 @@ l1_icache #(
     .cpu_line(icache_cpu_line),
     .cpu_valid(icache_req_valid && !icache_invalidate_held),
     .cpu_no_alloc(icache_req_no_alloc),
+    .cpu_no_fill(cache_cd || icache_req_is_pcd),
     .cpu_ready(icache_cpu_ready),
     .cpu_resp_valid(icache_cpu_resp_valid),
     .cpu_resp_uncached(icache_resp_uncached),

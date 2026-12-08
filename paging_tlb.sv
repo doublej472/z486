@@ -19,6 +19,7 @@ module paging_tlb
     output reg          user,           // Combined PDE & PTE U/S
     output reg          dirty,          // D bit from PTE
     output              is_vga_mem,     // Physical address is in A0000-BFFFF
+    output              pcd,            // PTE.PCD of the hit entry
 
     // Side-effect-free D2 preread for hardwired loads. The direct-mapped
     // sidecar is a second TLB lookup port; an EX miss simply falls back to the
@@ -42,6 +43,7 @@ module paging_tlb
     input               vipt_refill_user,
     input               vipt_refill_dirty,
     input               vipt_refill_dev,  // device page (z486_mmu_arb memmap_page_dev)
+    input               vipt_refill_pcd,  // PTE.PCD: not written
 
     // Update interface (from page walker)
     input               update_valid,
@@ -51,6 +53,7 @@ module paging_tlb
     input               update_user,
     input               update_dirty,
     input               update_dev,       // device page (z486_mmu_arb memmap_page_dev)
+    input               update_pcd,       // PTE.PCD
 
     // Invalidate all entries (on CR3 write)
     input               invalidate_all,
@@ -72,6 +75,7 @@ reg writable_q [7:0][3:0];
 reg user_q     [7:0][3:0];
 reg dirty_q    [7:0][3:0];
 reg vga_mem    [7:0][3:0];
+reg pcd_q      [7:0][3:0];
 
 reg [2:0] plru [7:0];
 
@@ -132,6 +136,11 @@ assign is_vga_mem = (hit0 && vga_mem[lookup_set][0]) ||
                     (hit2 && vga_mem[lookup_set][2]) ||
                     (hit3 && vga_mem[lookup_set][3]);
 
+assign pcd = (hit0 && pcd_q[lookup_set][0]) ||
+             (hit1 && pcd_q[lookup_set][1]) ||
+             (hit2 && pcd_q[lookup_set][2]) ||
+             (hit3 && pcd_q[lookup_set][3]);
+
 // Encode hit into 2-bit way index
 wire [1:0] hit_way = hit0 ? 2'd0 :
                      hit1 ? 2'd1 :
@@ -160,7 +169,9 @@ wire [VIPT_TLB_INDEX_BITS-1:0] vipt_preread_index =
     vipt_linear_addr[19:12];
 wire [VIPT_TLB_INDEX_BITS-1:0] vipt_refill_index =
     vipt_refill_linear[19:12];
-wire vipt_refill_write = vipt_refill_valid && !update_valid;
+// The sidecar holds no PCD page: its loads take the four-way TLB, which
+// carries the bit to the demand request.
+wire vipt_refill_write = vipt_refill_valid && !update_valid && !vipt_refill_pcd;
 reg [31:0] vipt_linear_r;
 reg        vipt_hazard_r;
 reg [3:0]  vipt_epoch;
@@ -229,6 +240,8 @@ end
 always_ff @(posedge clk) begin
     if (invalidate_page)
         vipt_tlb[invalidate_vpn[7:0]] <= {VIPT_EPOCH_INVALID, 36'd0};
+    else if (update_valid && update_pcd)
+        vipt_tlb[update_vpn[7:0]] <= {VIPT_EPOCH_INVALID, 36'd0};
     else if (update_valid)
         vipt_tlb[update_vpn[7:0]] <= {vipt_epoch, update_vpn[19:8], update_pfn,
                                       update_writable, update_user,
@@ -259,7 +272,7 @@ always_ff @(posedge clk) begin
     else if (invalidate_page)
         vipt_valid_ref[invalidate_vpn[7:0]] <= 1'b0;
     else if (update_valid)
-        vipt_valid_ref[update_vpn[7:0]] <= 1'b1;
+        vipt_valid_ref[update_vpn[7:0]] <= !update_pcd;
     else if (vipt_refill_write)
         vipt_valid_ref[vipt_refill_index] <= 1'b1;
     if (vipt_preread)
@@ -353,6 +366,7 @@ always_ff @(posedge clk or negedge reset_n) begin
             user_q[update_set][victim_way]     <= update_user;
             dirty_q[update_set][victim_way]    <= update_dirty;
             vga_mem[update_set][victim_way]    <= update_dev;
+            pcd_q[update_set][victim_way]      <= update_pcd;
             case (victim_way)
                 2'd0: begin plru[update_set][0] <= 1'b1; plru[update_set][1] <= 1'b1; end
                 2'd1: begin plru[update_set][0] <= 1'b1; plru[update_set][1] <= 1'b0; end

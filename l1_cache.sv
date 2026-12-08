@@ -29,6 +29,8 @@ module l1_cache #(
     input         cpu_valid,
     input         cpu_write,
     input         cpu_uncacheable,
+    input         cpu_no_fill,    // CR0.CD / PCD read: a valid line hits, a miss reads one dword
+    input         cache_nw,       // CR0.NW: a write hit updates only the line
     output        cpu_ready,      // a read may be presented (registered)
     output        cpu_wr_ready,   // a write may be presented (registered)
     output        cpu_resp_valid,
@@ -187,6 +189,9 @@ reg [31:0] req_din_r;
 reg  [3:0] req_be_r;
 reg        req_write_r;
 reg        req_uncacheable_r;
+reg        req_no_fill_r;       // CR0.CD / PCD read
+reg        req_nw_r;            // CR0.NW sampled with the request
+reg        nw_hit_r;
 reg        req_protect_write_r;
 reg [TAG_BITS-1:0] req_tag_r;
 reg [SET_BITS-1:0] req_set_r;
@@ -237,6 +242,7 @@ localparam [2:0] S_IDLE        = 3'd1;
 localparam [2:0] S_LOOKUP      = 3'd2;
 localparam [2:0] S_FILL        = 3'd3;
 localparam [2:0] S_BYPASS_WAIT = 3'd4;
+localparam [2:0] S_NW_WRITE    = 3'd5;
 
 reg [2:0] state;
 reg [SET_BITS-1:0] init_set;
@@ -523,7 +529,7 @@ wire [STOREQ_IDX_BITS-1:0] storeq_prev = storeq_prev_idx(storeq_head);
 wire storeq_only_one = (storeq_count == STOREQ_CNT_BITS'(1));
 wire storeq_merge_lookup = sq_last_mergeable_r &&
                            (sq_last_addr_r == req_addr_r[31:2]) &&
-                           !req_uncacheable_r;
+                           !req_uncacheable_r && !req_nw_r;
 // The S_LOOKUP write merging into the very entry the drain is launching
 // this cycle: fold the incoming bytes into the launch latch too.
 wire storeq_merge_wr_now = (state == S_LOOKUP) && req_write_r &&
@@ -907,6 +913,8 @@ always_ff @(posedge clk) begin
                     req_be_r <= cpu_be;
                     req_write_r <= cpu_write;
                     req_uncacheable_r <= request_uncacheable;
+                    req_no_fill_r <= cpu_no_fill;
+                    req_nw_r <= cache_nw;
                     req_protect_write_r <= cpu_protect_write;
                     req_tag_r <= cpu_tag;
                     req_set_r <= cpu_set;
@@ -934,7 +942,8 @@ always_ff @(posedge clk) begin
                     fill_direct_r <= 1'b1;
                     state <= S_FILL;
                 end
-                lookup_wr_room_r <= (storeq_count <= STOREQ_CNT_BITS'(STOREQ_DEPTH - 2));
+                lookup_wr_room_r <= (storeq_count <= STOREQ_CNT_BITS'(STOREQ_DEPTH - 2)) &&
+                                    !cache_nw;
             end
 
             S_LOOKUP: begin
@@ -943,6 +952,13 @@ always_ff @(posedge clk) begin
                 if (req_protect_write_r) begin
                     state <= S_IDLE;
                     ready_r <= ready_when_idle;
+                end else if (req_write_r && req_nw_r) begin
+                    // CR0.NW=1: a hit is written to the line (data_store_write)
+                    // and never reaches memory; a miss is queued next cycle.
+                    if (lookup_hit)
+                        plru_set[req_set_r] <= plru_update(rd_plru_r, lookup_way);
+                    nw_hit_r <= lookup_hit;
+                    state <= S_NW_WRITE;
                 end else if (req_write_r) begin
                     // Store-queue enqueue, moved here from the accept cycle so
                     // its enables come from registered request state instead of
@@ -976,13 +992,15 @@ always_ff @(posedge clk) begin
                         req_be_r <= cpu_be;
                         req_write_r <= cpu_write;
                         req_uncacheable_r <= request_uncacheable;
+                        req_no_fill_r <= cpu_no_fill;
+                        req_nw_r <= cache_nw;
                         req_protect_write_r <= cpu_protect_write;
                         req_tag_r <= cpu_tag;
                         req_set_r <= cpu_set;
                         req_word_r <= cpu_word;
                     end
                     lookup_wr_room_r <= (storeq_count_wr_next <=
-                                         STOREQ_CNT_BITS'(STOREQ_DEPTH - 2));
+                                         STOREQ_CNT_BITS'(STOREQ_DEPTH - 2)) && !cache_nw;
                     if (lookup_wr_accept) begin
                         req_valid_r <= 1'b1;
                         ready_r <= 1'b0;
@@ -1004,6 +1022,10 @@ always_ff @(posedge clk) begin
                     plru_set[req_set_r] <= plru_update(rd_plru_r, lookup_way);
                     state <= S_IDLE;
                     ready_r <= ready_when_idle;
+                end else if (req_no_fill_r) begin
+                    // A CD/PCD miss reads its dword and allocates nothing: from
+                    // the next cycle it is an uncacheable read.
+                    req_uncacheable_r <= 1'b1;
                 end else begin
                     fill_set <= req_set_r;
                     fill_tag <= req_tag_r;
@@ -1068,6 +1090,28 @@ always_ff @(posedge clk) begin
                     end
                     fill_count <= fill_count + 1'b1;
                 end
+            end
+
+            S_NW_WRITE: begin
+                // Capacity was reserved at accept and nothing else enqueues
+                // before this store; no coalescing.
+                if (!nw_hit_r) begin
+                    storeq_addr[storeq_head] <= req_addr_r[31:2];
+                    storeq_data[storeq_head] <= req_din_r;
+                    storeq_be[storeq_head] <= req_be_r;
+                    storeq_valid[storeq_head] <= 1'b1;
+                    storeq_head <= storeq_next_idx(storeq_head);
+                    sq_last_mergeable_r <= 1'b1;
+                    sq_last_addr_r      <= req_addr_r[31:2];
+                    sq_last_data_r      <= req_din_r;
+                    sq_last_be_r        <= req_be_r;
+                    storeq_count <= storeq_dequeuing ? storeq_count : storeq_count + 1'b1;
+                    ready_r <= (storeq_dequeuing ? storeq_count : storeq_count + 1'b1) !=
+                               STOREQ_DEPTH_VALUE;
+                end else begin
+                    ready_r <= ready_when_idle;
+                end
+                state <= S_IDLE;
             end
 
             S_BYPASS_WAIT: begin

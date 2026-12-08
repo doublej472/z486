@@ -37,6 +37,7 @@ module memory #(
     input              dcache_req_is_inta,
     input              dcache_req_is_x87,
     input              dcache_req_is_vga_mem,
+    input              dcache_req_is_pcd,    // no line fill for this read (PCD)
     output             dcache_req_accepted, // Request ownership transferred
     output             dcache_req_complete, // Read or write operation completed
     output             dcache_read_complete, // Read data is valid this cycle
@@ -79,6 +80,7 @@ module memory #(
     // Paging-unit instruction request
     input              icache_req_valid,
     input      [31:0]  icache_req_phys_addr_raw,
+    input              icache_req_is_pcd,
     output             icache_req_accepted, // Prefetch request ownership transferred
     output             icache_req_complete, // Full instruction line is valid
     output     [127:0] icache_rdata,
@@ -90,6 +92,9 @@ module memory #(
 
     // Whole-L1 invalidate: the platform's held request and the INVD/WBINVD one
     input              cache_flush,
+    // CR0.CD (no new lines) and CR0.NW (a write hit stays in the cache)
+    input              cache_cd,
+    input              cache_nw,
     input              cache_flush_insn,
     output             cache_flush_busy,
     output             cache_flush_done,
@@ -167,6 +172,7 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     .dcache_req_is_io(dcache_req_is_io),
     .dcache_req_is_inta(dcache_req_is_inta),
     .dcache_req_is_vga_mem(dcache_req_is_vga_mem),
+    .dcache_req_is_pcd(dcache_req_is_pcd),
     // Execution core: WR_FAST store and VIPT load/RMW preread
     .fast_store_valid(fast_store_valid),
     .fast_store_phys_addr_raw(fast_store_phys_addr_raw),
@@ -189,6 +195,7 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     // Paging unit: instruction line request (prefetch)
     .icache_req_valid(icache_req_valid),
     .icache_req_phys_addr_raw(icache_req_phys_addr_raw),
+    .icache_req_is_pcd(icache_req_is_pcd),
     .icache_req_accepted(icache_req_accepted),
     .icache_req_complete(icache_req_complete),
     .icache_rdata(icache_rdata),
@@ -236,6 +243,8 @@ cache_unit #(.PROTECT_UMA_ROM(PROTECT_UMA_ROM), .ENABLE_SHARED_MAILBOX(ENABLE_SH
     .icache_invalidate_valid(icache_invalidate_valid),
     .icache_invalidate_held(icache_invalidate_held),
     .cache_flush(cache_flush),
+    .cache_cd(cache_cd),
+    .cache_nw(cache_nw),
     .cache_flush_insn(cache_flush_insn),
     .cache_flush_busy(cache_flush_busy),
     .cache_flush_done(cache_flush_done)
