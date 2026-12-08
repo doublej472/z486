@@ -105,6 +105,14 @@ module z486_mmu_arb #(
     // Instruction Prefetch Line Port (from z486_btb_pf)
     input  logic              pf_ic_req,
     input  logic [31:0]       pf_ic_lin,
+    input  logic              pf_ic_discard,      // the accepted fetch was flushed away
+    // An older instruction is still in flight: the fetch runs ahead of it, so
+    // a page walk for it is held (a 486 fetches a branch target only once the
+    // branch executes, after any PTE store, INVLPG or CR3 write before it).
+    input  logic              ic_walk_hold,
+    // A store reached a code page (one the ITLB holds) through another linear
+    // page: the prefetcher's linear compare cannot see it.
+    output logic              smc_alias_wr,
     output logic              pf_ic_accepted,
     output logic              pf_ic_done,
     output logic              pf_ic_pfault,
@@ -641,6 +649,7 @@ module z486_mmu_arb #(
     logic             req_accepted_r;
     logic             walk_req_acc_r;
     logic             pf_ic_done_r, pf_ic_pfault_r;
+    logic             ic_park_r;
     logic [2:0]       pf_ic_pfcode_r;
     assign auth_rdata64 = ardata_r;
 
@@ -681,6 +690,15 @@ module z486_mmu_arb #(
     assign pf_ic_pfault   = (ic_fast_done || ic_slow_done) ? 1'b0 : pf_ic_pfault_r;
     assign pf_ic_pfcode   = pf_ic_pfcode_r;
     assign pf_ic_line     = icache_rdata;
+
+    function automatic logic itlb_alias(input logic [19:0] ppn, input logic [19:0] vpn);
+        itlb_alias = (itlb_v[0] && (itlb_pfn[0] == ppn) && (itlb_vpn[0] != vpn)) ||
+                     (itlb_v[1] && (itlb_pfn[1] == ppn) && (itlb_vpn[1] != vpn));
+    endfunction
+    assign smc_alias_wr = cr0_pg &&
+                          ((fast_store_valid && itlb_alias(ex_phys_raw[31:12], ex_vipt_lin[31:12])) ||
+                           ((mstate == MS_CHUNK_REQ) && (akind_r == AUTH_WR) && !(pw_mem_rd || pw_mem_wr) &&
+                            dcache_req_accepted && itlb_alias(cur_chunk_phys[31:12], cur_chunk_lin[31:12])));
 
     // Pure registered TLB lookup address (zero mstate mux before 4-way CAM!)
     logic [31:0] tlb_lin_addr_r;
@@ -812,6 +830,7 @@ module z486_mmu_arb #(
             pf_ic_done_r       <= 1'b0;
             pf_ic_pfault_r     <= 1'b0;
             pf_ic_pfcode_r     <= 3'd0;
+            ic_park_r          <= 1'b0;
             pw_walk_req        <= 1'b0;
             pw_lin_addr        <= 32'd0;
             pw_is_write        <= 1'b0;
@@ -1037,6 +1056,14 @@ module z486_mmu_arb #(
                     end else if (tlbt_pend_r) begin
                         tlb_lin_addr_r <= tlbt_tr6_r;
                         mstate         <= MS_TLBT;
+                    end else if (ic_park_r && pf_ic_discard) begin
+                        ic_park_r      <= 1'b0;
+                        pf_ic_done_r   <= 1'b1;
+                    end else if (ic_park_r && !ic_walk_hold) begin
+                        ic_park_r      <= 1'b0;
+                        ic_lin_r       <= pf_ic_lin;
+                        tlb_lin_addr_r <= pf_ic_lin;
+                        mstate         <= MS_IC_CHK;
                     end else if (pf_ic_req && !ic_fast_hit && !ic_fast_busy) begin
                         ic_lin_r       <= pf_ic_lin;
                         tlb_lin_addr_r <= pf_ic_lin;
@@ -1353,6 +1380,9 @@ module z486_mmu_arb #(
                             ic_pcd_r  <= tlb_pcd;
                             mstate    <= MS_IC_REQ;
                         end
+                    end else if (ic_walk_hold) begin
+                        ic_park_r   <= 1'b1;
+                        mstate      <= MS_IDLE;
                     end else begin
                         pw_walk_req <= 1'b1;
                         pw_lin_addr <= ic_lin_r;

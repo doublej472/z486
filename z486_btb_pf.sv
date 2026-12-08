@@ -77,7 +77,8 @@ module z486_btb_pf (
     input  logic         pf_ic_done,
     input  logic         pf_ic_pfault,
     input  logic [2:0]   pf_ic_pfcode,
-    input  logic [127:0] pf_ic_line
+    input  logic [127:0] pf_ic_line,
+    output logic         pf_ic_discard       // the accepted fetch was flushed away
 );
 
     // -------------------------------------------------------------------------
@@ -312,6 +313,7 @@ module z486_btb_pf (
 
     assign pf_ic_req = (req_inflight && !req_mmu_owned && !req_discard) || direct_ic_ok;
     assign pf_ic_lin = req_inflight ? req_lin_lat : pf_lin_now;
+    assign pf_ic_discard = req_discard;
 
     // Unconditional next-rd_ptr mux eliminates slow LAB clock-enable (ena) setup + routing on Family 1!
     logic [4:0] rd_ptr_next;
