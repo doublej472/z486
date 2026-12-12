@@ -3346,7 +3346,21 @@ module z486
                                  ? mmu_auth_lin : cur_mem_lin;
     assign ex_store_page_valid_w = cur_is_store_mem || (ex_state == EX_SEC_WR) || (ex_state == EX_SEC_WAIT);
     wire [26:0] smc_meip_blk_d = smc_wr_lin[31:5] - ex_cs_meip_blk_r;
-    wire        smc_hit_all    = smc_hit || (smc_wr_valid && (smc_meip_blk_d[26:1] == 26'd0));
+    // A store into an instruction already past D1 (in M, or the D2/skid queue
+    // head): the prefetcher's window follows D1, which a predicted CALL/RET
+    // carries away from the stored-to code before a slow store commits. A 486
+    // fetches the branch target after the store (Intel486 PRM: a jump after a
+    // store refetches the modified code).
+    wire [26:0] ag_cs_meip_blk_w   = segs[ZSEG_CS].base[31:5] + iq_macro_eip[31:5];
+    // The guard is the EX store's own block (registered), as smc_meip_guard,
+    // so chaining never runs into a hit it did not block.
+    wire [26:0] smc_m_blk_d    = ex_mem_lin_r[31:5] - m_r.cs_meip_blk;
+    wire [26:0] smc_iq_blk_d   = ex_mem_lin_r[31:5] - ag_cs_meip_blk_w;
+    wire        smc_pipe_guard = ex_store_page_valid_w &&
+                                 ((m_valid_r && ((smc_m_blk_d[26:1] == 26'd0) || (&smc_m_blk_d))) ||
+                                  (iq_valid  && ((smc_iq_blk_d[26:1] == 26'd0) || (&smc_iq_blk_d))));
+    wire        smc_pipe_hit   = smc_wr_valid && smc_pipe_guard;
+    wire        smc_hit_all    = smc_hit || smc_pipe_hit || (smc_wr_valid && (smc_meip_blk_d[26:1] == 26'd0));
     wire [26:0] ex_meip_blk_d  = ex_mem_lin_r[31:5] - ex_cs_meip_blk_r;
     wire        smc_meip_guard = ex_store_page_valid_w && (ex_meip_blk_d[26:1] == 26'd0);
     wire        smc_active_now = smc_pending_r || smc_hit_all;
@@ -4031,7 +4045,6 @@ module z486
     wire [2:0]  cand_fast_seg_sel  = use_ms_cand ? ms_uop_a.seg_sel              : iq_fast_seg_sel;
     wire        cand_fast_is_push  = use_ms_cand ? (ms_uop_a.mem_op == MEM_PUSH) : iq_fast_is_push;
     wire        cand_fast_is_leave = use_ms_cand ? (ms_uop_a.op == OP_LEAVE)     : iq_fast_is_leave;
-    wire [26:0] ag_cs_meip_blk_w   = segs[ZSEG_CS].base[31:5] + iq_macro_eip[31:5];
     wire [31:0] ag_next_eip_raw_w  = iq_macro_eip + {28'd0, iq_mar.insn_len};
 
     always_comb begin
@@ -4322,7 +4335,7 @@ module z486
 
     wire chain_env_ok      = !ex_flush_v_r && !halted && !single_step &&
                              !EFLAGS[EFL_BIT_TF] && !inhibit_irq && !inhibit_tf && !nmi_pend_now &&
-                             !(intr && EFLAGS[EFL_BIT_IF]) && !smc_pending_r && !smc_chain_guard && !smc_meip_guard &&
+                             !(intr && EFLAGS[EFL_BIT_IF]) && !smc_pending_r && !smc_chain_guard && !smc_meip_guard && !smc_pipe_guard &&
                              (!ex_pred_taken || br_rel_pred_hit) && !ex_need_cs_flush_r && !branched_this_insn &&
                              !(trap_armed && !inhibit_tf) && !dbg_data_trap_hit;
     wire idle_env_ok       = (ex_state == EX_IDLE) && !ex_flush_v_r && !halted &&
