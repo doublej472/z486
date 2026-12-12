@@ -58,6 +58,26 @@ Every x86 instruction flows through a single 6-stage unified pipeline
 * **Hardware debug tap:** Optional read-only state/event tap (`ENABLE_HW_DEBUG`)
   for live on-board inspection, trace capture, and single-stepping.
 
+## Differences from the i486
+
+Behaviour a guest can observe that differs from an Intel486, kept on purpose:
+
+* **TLB geometry.** The TLB is 32 sets x 2 ways with one LRU bit per set; the
+  i486's is 8 sets x 4 ways with pseudo-LRU (Intel486 PRM 10.3). TR6/TR7 work
+  on this geometry: a TR6 write goes to set TR6[16:12] in way TR7.REP[0] (TR7.PL)
+  or the LRU way, and TR7.REP reads back that way (0 or 1). The Pentium removed
+  MOV to/from TRn (#UD), so software that also runs there does not depend on
+  the i486's values (`tests/programs/test_regs.asm`, case 8).
+* **A forwarded load allocates no L1D line.** A load directly behind a MOV
+  store to the same address takes the store's data in M without a cache lookup;
+  when the line is not cached, it stays uncached, where an i486 fills it on the
+  read miss. Seen only when memory changes behind the cache without a snoop:
+  the core then reads the new data where an i486 would hit the old line
+  (`tests/programs/wbinvd_pm_priv.asm`).
+* **Far transfers.** A real-mode CALL m16:16 + RETF pair takes 45 clocks (the
+  i486: 30): the pipeline refills behind each CS-loading transfer
+  (`tests/programs/real_far_tail.asm`).
+
 ## Performance
 
 ### DE10-Nano at 85 MHz (`z486_MiSTer`)
