@@ -1874,12 +1874,10 @@ module z486_prot_pm (
                             default: tsw_n_sel[5] <= pm_mem_rdata[15:0]; // GS
                         endcase
                         if (iret_idx == 4'd8) begin
-                            if (cg_off_r > 32'h0000_FFFF) begin
-                                latch_fault(8'd13, 1'b1, 16'd0);
-                            end else begin
-                                tsw_dseg_k <= 3'd0;
-                                pstate     <= PS_IRET_V86_COMMIT;
-                            end
+                            // NP2kai ctrlxfer.c IRET_pm_return_to_vm86 and MAME
+                            // i386segs.hxx: EIP[31:16] is ignored, no #GP.
+                            tsw_dseg_k <= 3'd0;
+                            pstate     <= PS_IRET_V86_COMMIT;
                         end else begin
                             iret_idx <= iret_idx + 4'd1;
                             pstate   <= PS_IRET_V86_LOOP;
