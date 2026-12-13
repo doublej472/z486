@@ -222,10 +222,18 @@ assign inta       = ext_valid_r && ext_inta_r;
 
 assign dcache_mem_ready = dcache_mem_write ? dcache_wr_accept : ext_dcache_rd_accept;
 assign icache_mem_ready = ext_icache_accept;
-assign dcache_mem_resp_valid = dcache_read_pending && resp_valid;
-assign icache_mem_resp_valid = icache_read_pending && resp_valid;
-assign dcache_mem_line_resp_valid = dcache_read_pending && line_resp_valid;
-assign icache_mem_line_resp_valid = icache_read_pending && line_resp_valid;
+// Bus contract: a read's response (a beat on resp_valid, or the whole line on
+// line_resp_valid) may arrive in the cycle the read is accepted (valid &&
+// ready) or in any later one, and one read is outstanding at a time. So a
+// response in the accept cycle belongs to the read being accepted, as it does
+// for a DIRECT read (direct_rd_resp_now). A throttled CPU sees the two
+// together whenever its clock period is longer than the memory's latency.
+wire dcache_resp_window = dcache_read_pending || ext_dcache_rd_accept;
+wire icache_resp_window = icache_read_pending || ext_icache_accept;
+assign dcache_mem_resp_valid = dcache_resp_window && resp_valid;
+assign icache_mem_resp_valid = icache_resp_window && resp_valid;
+assign dcache_mem_line_resp_valid = dcache_resp_window && line_resp_valid;
+assign icache_mem_line_resp_valid = icache_resp_window && line_resp_valid;
 
 always_ff @(posedge clk) begin
     if (!reset_n) begin
@@ -298,14 +306,16 @@ always_ff @(posedge clk) begin
         end
 
         if (ext_dcache_rd_accept)
-            dcache_rd_pending <= ext_burstcount_r;
+            dcache_rd_pending <= line_resp_valid ? 8'd0 :
+                                 ext_burstcount_r - {7'd0, resp_valid};
         else if (dcache_read_pending && line_resp_valid)
             dcache_rd_pending <= 8'd0;
         else if (dcache_read_pending && resp_valid)
             dcache_rd_pending <= dcache_rd_pending - 8'd1;
 
         if (ext_icache_accept)
-            icache_rd_pending <= ext_burstcount_r;
+            icache_rd_pending <= line_resp_valid ? 8'd0 :
+                                 ext_burstcount_r - {7'd0, resp_valid};
         else if (icache_read_pending && line_resp_valid)
             icache_rd_pending <= 8'd0;
         else if (icache_read_pending && resp_valid)

@@ -308,6 +308,13 @@ reg  flush_busy_r;
 reg  flush_done_r;
 reg  [SET_BITS-1:0] flush_set_r;
 reg  fill_killed_r;
+// A registered snoop clears every way of its set through the tag write port the
+// install uses. One on the fill's own set kills the install: in the same cycle
+// or an earlier one of the fill (its clear also drops the victim's tag, whose
+// data the fill overwrites). One on another set owns the port for that cycle,
+// so the install waits in S_FILL (fill_tag_wait_r) until the port is free.
+reg  fill_set_snooped_r;
+reg  fill_tag_wait_r;
 reg  flush_block_d;   // a probe preread in the walk's last cycle resolves after it
 wire flush_block = flush_req || flush_busy_r;
 assign flush_busy = flush_busy_r;
@@ -775,9 +782,14 @@ always_ff @(posedge clk)
 // Keep each tag array in one conventional synchronous-read/synchronous-write
 // process. Quartus 17 will not infer a block RAM when the packed valid bit is
 // written from the snoop, reset-init, and fill branches of the cache FSM.
-wire tag_fill_write = (state == S_FILL) &&
-                      (mem_resp_valid || wide_fill_install) &&
-                      fill_last_word && !flush_block && !fill_killed_r;
+wire fill_data_last = wide_fill_install ? fill_last_word :
+                      (!mem_line_resp_valid && mem_resp_valid && fill_last_word);
+wire fill_set_snooped_now = snoop_valid_r && (snoop_set_r == fill_set);
+wire fill_installable = (state == S_FILL) && (fill_data_last || fill_tag_wait_r) &&
+                        !flush_block && !fill_killed_r &&
+                        !fill_set_snooped_r && !fill_set_snooped_now;
+wire tag_fill_write = fill_installable && !snoop_valid_r;
+wire fill_tag_defer = fill_installable && snoop_valid_r;
 wire flush_sweep_w = flush_busy_r && !snoop_valid_r && (state != S_RESET_INIT);
 wire tag_clear_all = (state == S_RESET_INIT) || snoop_valid_r || flush_sweep_w;
 wire [SET_BITS-1:0] tag_clear_set = (state == S_RESET_INIT) ? init_set :
@@ -951,6 +963,7 @@ always_ff @(posedge clk) begin
         fill_target_returned <= 1'b0;
         wide_fill_line <= 128'd0;
         wide_fill_install <= 1'b0;
+        fill_tag_wait_r <= 1'b0;
         fill_direct_r <= 1'b0;
         fill_resp_valid_r <= 1'b0;
         snoop_set_r <= {SET_BITS{1'b0}};
@@ -1110,13 +1123,18 @@ always_ff @(posedge clk) begin
                     fill_requested <= 1'b1;
                 end
 
-                if (wide_fill_install) begin
-                    if (fill_last_word) begin
-                        wide_fill_install <= 1'b0;
+                if (fill_data_last || fill_tag_wait_r) begin
+                    fill_tag_wait_r <= fill_tag_defer;
+                    if (!fill_tag_defer) begin
                         state <= S_IDLE;
                         ready_r <= ready_when_idle;
                         wr_ready_r <= wr_ready_when_idle;
                     end
+                end
+
+                if (wide_fill_install) begin
+                    if (fill_last_word)
+                        wide_fill_install <= 1'b0;
                     fill_count <= fill_count + 1'b1;
                 end else if (mem_line_resp_valid) begin
                     wide_fill_line <= mem_line_dout;
@@ -1135,15 +1153,6 @@ always_ff @(posedge clk) begin
                         else
                             resp_valid_r <= 1'b1;
                         fill_target_returned <= 1'b1;
-                    end
-
-                    if (fill_last_word) begin
-                        // Do NOT restore the other ways' valid bits from the
-                        // fill-START snapshot -- a snoop invalidation landing
-                        // DURING this fill must survive (same bug as l1_icache).
-                        state <= S_IDLE;
-                        ready_r <= ready_when_idle;
-                        wr_ready_r <= wr_ready_when_idle;
                     end
                     fill_count <= fill_count + 1'b1;
                 end
@@ -1172,6 +1181,7 @@ always_ff @(posedge clk) begin
         flush_done_r  <= 1'b0;
         flush_set_r   <= {SET_BITS{1'b0}};
         fill_killed_r <= 1'b0;
+        fill_set_snooped_r <= 1'b0;
         flush_block_d <= 1'b0;
     end else begin
         flush_done_r <= 1'b0;
@@ -1190,6 +1200,10 @@ always_ff @(posedge clk) begin
             end
         end
         // A fill in flight when the flush is asked for never installs.
+        if (state != S_FILL)
+            fill_set_snooped_r <= 1'b0;
+        else if (fill_set_snooped_now)
+            fill_set_snooped_r <= 1'b1;
         if (state != S_FILL)
             fill_killed_r <= 1'b0;
         else if (flush_block)

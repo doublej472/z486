@@ -119,12 +119,12 @@ module tb_protected_mode #(
     end
     // The bus side's pulse inputs reach the CPU only on its enabled edges.
     wire resp_valid_h, line_resp_valid_h, resp_stall, line_stall;
-    wire zw_fire;
+    wire zw_fire, zw_line;
     wire [31:0] zw_data;
     cpu_pulse_hold hold_resp (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
-        .pulse_i(resp_valid | zw_fire), .pulse_o(resp_valid_h), .stall(resp_stall));
+        .pulse_i(resp_valid | (zw_fire & ~zw_line)), .pulse_o(resp_valid_h), .stall(resp_stall));
     cpu_pulse_hold hold_line (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
-        .pulse_i(line_resp_valid), .pulse_o(line_resp_valid_h), .stall(line_stall));
+        .pulse_i(line_resp_valid | zw_line), .pulse_o(line_resp_valid_h), .stall(line_stall));
     wire resp_backpressure = resp_stall | line_stall;
     // The A20 input, driven by I/O writes (0xF0 = mask, 0xF4 = unmask; the
     // same writes also load the signal-delay and vector registers below).
@@ -174,7 +174,7 @@ module tb_protected_mode #(
         .burstcount        (burstcount),
         .line_read         (line_read),
         .din               (zw_fire ? zw_data : din),
-        .line_din          (line_din),
+        .line_din          (zw_line ? mem_line({addr, 2'b00}) : line_din),
         .dout              (dout),
         .valid             (valid),
         .ready             (ready),
@@ -336,16 +336,14 @@ module tb_protected_mode #(
     endfunction
 
     // +zero_wait: a read is answered as early as the bus contract allows.
-    // z486 accepts a response in the accept cycle (valid && ready) only for a
-    // read on its direct path (I/O, the uncached/DIRECT windows: bus_unit
-    // direct_rd_resp_now); a cache read's beats count from the cycle after the
-    // accept.  So a direct read gets its beat in the accept cycle (zw_fire),
-    // and every other read is answered in the next cycle, as at mem_latency 1.
+    // Every read (I/O, an uncached one, a line fill in either shape) gets its
+    // first beat, or its whole line (zw_line), in the accept cycle (valid &&
+    // ready), as bus_unit's contract says it may.
     bit zero_wait_en = 1'b0;
     initial zero_wait_en = $test$plusargs("zero_wait");
-    wire zw_direct = (dut.memory_inst.bus_unit_inst.ext_src_r == 2'd1);  // EXT_SRC_DIRECT
     assign zw_fire = zero_wait_en && reset_n && valid && ready && cpu_ce && !write &&
-                     !inta && !rd_busy && !resp_backpressure && zw_direct;
+                     !inta && !rd_busy && !resp_backpressure;
+    assign zw_line = zw_fire && line_fill_on && line_read && !io;
     assign zw_data = io ? io_read_data({addr[15:2], 2'b00})
                         : {mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 3],
                            mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 2],
@@ -528,7 +526,9 @@ module tb_protected_mode #(
                 // One 16-byte beat; the narrow beats are not started, so the
                 // CPU must complete the fill from line_din alone.
                 ready <= 1'b0;
-                if (rd_fast) begin
+                if (zw_line) begin
+                    // The line went out in the accept cycle.
+                end else if (rd_fast) begin
                     line_din        <= mem_line({addr, 2'b00});
                     line_resp_valid <= 1'b1;
                 end else begin

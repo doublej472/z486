@@ -486,7 +486,7 @@ test-reset-sweep: obj_dir_reset_sweep/Vtb_reset_sweep
 # (L1 READ FAIL addr=00000040), before any change here.
 .PHONY: test-release
 test-release:
-	$(MAKE) -j1 test-l1-icache test-memory-order test-reset-dtr test-reset-sweep test-cache-flush
+	$(MAKE) -j1 test-l1-icache test-memory-order test-reset-dtr test-reset-sweep test-cache-flush test-fill-response
 	$(MAKE) -j1 obj_dir/Vtb_protected_mode
 	./test_protected_mode.py --strict
 	$(MAKE) -j1 test-protected-throttled test-throttle-rate test-throttle-invariance
@@ -556,3 +556,16 @@ obj_dir/Vtb_cache_flush: $(RTL_SRCS) $(RTL_DEPS) $(TB_CACHE_FLUSH_SRCS)
 .PHONY: test-cache-flush
 test-cache-flush: obj_dir/Vtb_cache_flush
 	./obj_dir/Vtb_cache_flush
+
+# Line fills at every response latency, the accept cycle included, and
+# external invalidations racing them, at the memory.sv boundary.
+TB_FILL_RESPONSE_SRCS := tb_fill_response.sv
+obj_dir/Vtb_fill_response: $(RTL_SRCS) $(RTL_DEPS) $(TB_FILL_RESPONSE_SRCS)
+	$(VERILATOR) --timing -Wall -Wno-fatal -Wno-UNOPTFLAT -Wno-SYNCASYNCNET \
+		--binary -O3 -j $(JOBS) -I$(Z486_DIR) -I$(X87_DIR) -I$(X87_REF_DIR) \
+		-CFLAGS "-std=c++14 -O3" --top-module tb_fill_response \
+		$(RTL_SRCS) $(TB_FILL_RESPONSE_SRCS)
+
+.PHONY: test-fill-response
+test-fill-response: obj_dir/Vtb_fill_response
+	for s in 1 2 3 4; do ./obj_dir/Vtb_fill_response +seed=$$s || exit 1; done
