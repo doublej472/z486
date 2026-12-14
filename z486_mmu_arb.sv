@@ -731,7 +731,7 @@ module z486_mmu_arb #(
                      (itlb_v[1] && (itlb_pfn[1] == ppn) && (itlb_vpn[1] != vpn));
     endfunction
     assign smc_alias_wr = cr0_pg &&
-                          ((fast_store_valid && itlb_alias(ex_phys_raw[31:12], ex_vipt_lin[31:12])) ||
+                          ((fast_store_valid && itlb_alias(e_pre_phys[31:12], e_pre_lin[31:12])) ||
                            ((mstate == MS_CHUNK_REQ) && (akind_r == AUTH_WR) && !(pw_mem_rd || pw_mem_wr) &&
                             dcache_req_accepted && itlb_alias(cur_chunk_phys[31:12], cur_chunk_lin[31:12])));
 

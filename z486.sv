@@ -5765,7 +5765,7 @@ module z486
                                                   (st_edi_off_c[11:0] <= 12'hFFC) &&
                                                   !rep_es_lin_next13[12] && (rep_es_lin_next13[11:0] <= 12'hFFC) &&
                                                   (({1'b0, rep_es_lin_next13[1:0]} + {1'b0, cur_bytes[2:0]}) <= 4'd4);
-                    same_page_st_reuse          = use_ms_cand_r && ms_can_stream && e_vipt_ok &&
+                    same_page_st_reuse          = cur_is_store_mem && use_ms_cand_r && ms_can_stream && e_vipt_ok &&
                                                   (e_st_tlb_ok_r || e_st_vga_ok_r) && !e_seg_fault_r && !dr7_any_en_r &&
                                                   (ms_uop_a.mem_op == MEM_STORE) && (ms_uop_a.addr_mode == ADDR_EDI) &&
                                                   !ex_seg_lin_r && (ex_vipt_seg_r == ZSEG_ES) &&
