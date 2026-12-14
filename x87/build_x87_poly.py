@@ -20,6 +20,13 @@ rounds as IEEE double within double's range) against mpmath and fails if the
 error exceeds the limit.
 """
 
+# The sin, cos and atan coefficients and the atan reduction are from fdlibm (k_sin.c, k_cos.c,
+# s_atan.c):
+#   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+#   Developed at SunSoft, a Sun Microsystems, Inc. business.
+#   Permission to use, copy, modify, and distribute this software is freely granted, provided that
+#   this notice is preserved.
+
 from __future__ import annotations
 
 import argparse
