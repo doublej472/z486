@@ -136,6 +136,7 @@ module z486_mmu_arb #(
 
     // Co-simulation tap
     output logic              walk_biu_pending,
+    output logic              walk_wr_pending,   // the walker is writing a PDE or PTE (A/D)
 
     // Memory / Cache Unit Interface (`memory.sv`)
     output logic              dcache_req_valid,
@@ -697,6 +698,7 @@ module z486_mmu_arb #(
     assign dbg_data_trap_hit_out = dbg_trap_r;
 
     assign walk_biu_pending = (pw_mem_rd || pw_mem_wr);
+    assign walk_wr_pending  = pw_mem_wr;
     assign auth_lin_out     = alin_r;
 
     wire auth_is_wr  = (akind_r == AUTH_WR) || (akind_r == AUTH_PROBE_W);

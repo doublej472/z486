@@ -561,6 +561,7 @@ module z486
     wire  [31:0]  icache_req_phys_addr_raw;
     wire  [127:0] icache_rdata;
     wire          walk_biu_pending;
+    wire          walk_wr_pending;
     wire          dcache_stores_drained;
     wire          icache_resp_uncached;
 
@@ -985,6 +986,7 @@ module z486
         .pf_ic_pfcode                      (pf_ic_pfcode),
         .pf_ic_line                        (pf_ic_line),
         .walk_biu_pending                  (walk_biu_pending),
+        .walk_wr_pending                   (walk_wr_pending),
         .dcache_req_valid                  (dcache_req_valid),
         .dcache_req_phys_addr_raw          (dcache_req_phys_addr_raw),
         .dcache_req_preread_offset         (dcache_req_preread_offset),
@@ -4286,6 +4288,10 @@ module z486
                                      (m_is_sys_mem_w == cur_is_sys_mem) &&
                                      (m_r.mem_lin == cur_mem_lin) && (m_r.vipt_bytes == ex_vipt_bytes_r);
     wire         e_m_raw_stall     = m_e_addr_conflict && !e_m_exact_fwd;
+    // A memory write that voids the data a load or RMW waiting in M has read: a
+    // store commit, an external snoop, or the page walker setting A/D in a table
+    // entry (the walk belongs to the older instruction in E).
+    wire         m_mem_wr_now      = smc_wr_valid || snoop_valid || walk_wr_pending;
 
     wire         m_eff_ld_ok       = e_m_exact_fwd   ? 1'b1             : (vipt_owner_is_m ? m_raw_ld_hit    : (m_lat_valid_r && m_lat_ld_ok_r));
     wire [31:0]  m_eff_rdata       = e_m_exact_fwd   ? e_non_alu_st_val : (vipt_owner_is_m ? m_raw_rdata     : m_lat_rdata_r);
@@ -4917,7 +4923,7 @@ module z486
                         m_lat_reprobe_r <= 1'b0;
                     end else if (vipt_owner_is_m) begin
                         m_first_cyc_r <= 1'b0;
-                        if (e_m_raw_stall || ((smc_wr_valid || snoop_valid) && m_is_ld_or_rmw)) begin
+                        if (e_m_raw_stall || (m_mem_wr_now && m_is_ld_or_rmw)) begin
                             m_lat_valid_r   <= 1'b0;
                             m_lat_reprobe_r <= 1'b1;
                         end else begin
@@ -4935,7 +4941,7 @@ module z486
                             m_lat_seg_err_r    <= ex_vipt_seg_err;
                             m_lat_phys_r       <= m_raw_phys;
                         end
-                    end else if ((smc_wr_valid || snoop_valid) && m_is_ld_or_rmw) begin
+                    end else if (m_mem_wr_now && m_is_ld_or_rmw) begin
                         m_lat_ld_ok_r   <= 1'b0;
                         m_lat_reprobe_r <= 1'b1;
                     end
