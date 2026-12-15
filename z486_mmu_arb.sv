@@ -226,7 +226,7 @@ module z486_mmu_arb #(
                 lim       = s_flags[6] ? {lim_raw, 12'hFFF} : {12'h000, lim_raw};
                 is_code   = stype[3];
                 pm_chk    = is_pe && !is_vm;
-                exp_dn    = pm_chk && s_flags[11] && (stype[3:2] == 2'b01);
+                exp_dn    = s_flags[11] && (stype[3:2] == 2'b01);
                 max_off33 = s_flags[7] ? 33'h0_FFFF_FFFF : 33'h0_0000_FFFF;
 
                 // Compute independent fault predicates in parallel from pure pre-registered descriptor fields!

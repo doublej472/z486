@@ -1320,7 +1320,7 @@ module z486_prot_pm (
 
                     lim = shared_seg_lim;
                     stp = cur_pseq_ss.flags[15:12];
-                    exp_dn  = pe && !vm && cur_pseq_ss.flags[11] && (stp[3:2] == 2'b01);
+                    exp_dn  = cur_pseq_ss.flags[11] && (stp[3:2] == 2'b01);
                     end_off = {1'b0, pseq_off_c} + {30'd0, pseq_wbytes} - 33'd1;
                     max_off = pseq_s32_c ? 33'h0_FFFF_FFFF : 33'h0_0000_FFFF;
                     lim_bad = exp_dn ? ((pseq_off_c <= lim) || (end_off > max_off)) : (end_off > {1'b0, lim});
