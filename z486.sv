@@ -4359,7 +4359,7 @@ module z486
                                (!cur_is_store_mem || (e_vipt_ok && !e_seg_fault_r))) ||
                               ((ex_state == EX_SEC_WR) && e_vipt_ok && !e_seg_fault_r));
     wire e_sec_wait_final  = (ex_state == EX_SEC_WAIT) && !(!ex_sec_is_second_r && ex_has_sec_wr_r);
-    wire e_wait_can_fill_m = !m_valid_r && !use_ms_cand_r && !cur_modifies_seg &&
+    wire e_wait_can_fill_m = !m_valid_r && !use_ms_cand_r && !cur_is_io_mem && !cur_modifies_seg &&
                              ((d2_vipt_ready && !cur_is_store_mem && !ex_has_sec_wr_r &&
                                ((ex_state == EX_AUTH_RD) || (ex_state == EX_SIDE_WAIT) ||
                                 (ex_state == EX_X87_WAIT) || (ex_state == EX_AAM_DIV))) ||

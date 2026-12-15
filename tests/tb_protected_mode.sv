@@ -126,6 +126,16 @@ module tb_protected_mode #(
     cpu_pulse_hold hold_line (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
         .pulse_i(line_resp_valid | zw_line), .pulse_o(line_resp_valid_h), .stall(line_stall));
     wire resp_backpressure = resp_stall | line_stall;
+
+    // A device that announces its data: OUT 0xCC (data) starts it, and OUT
+    // 0xD8 (clocks) later it writes the dword at dma_poke_addr (OUT 0xC4) with
+    // a snoop.  Bit 0 of IN 0xC0 sets one clock after the write.
+    reg  [31:0] dev_addr = 32'd0, dev_data = 32'd0;
+    reg  [15:0] dev_delay = 16'd0, dev_wait = 16'd0;
+    reg         dev_busy = 1'b0, dev_snoop = 1'b0, dev_written = 1'b0, dev_status = 1'b0;
+    wire        dev_snoop_h;
+    cpu_pulse_hold hold_snoop (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
+        .pulse_i(dev_snoop), .pulse_o(dev_snoop_h), .stall());
     // The A20 input, driven by I/O writes (0xF0 = mask, 0xF4 = unmask; the
     // same writes also load the signal-delay and vector registers below).
     reg  tb_a20 = 1'b1;
@@ -187,8 +197,8 @@ module tb_protected_mode #(
         .inta              (inta),
         .x87_ferr          (),
         .x87_ignne         (1'b0),
-        .snoop_addr        (32'd0),
-        .snoop_valid       (1'b0),
+        .snoop_addr        (dev_addr),
+        .snoop_valid       (dev_snoop_h),
         .a20_enable        (tb_a20),
         .fast_off_req      (1'b0),
         .cache_off_req     (1'b0),
@@ -318,6 +328,7 @@ module tb_protected_mode #(
 
     function automatic logic [31:0] io_read_data(input logic [15:0] port);
         case (port)
+            16'h00C0: return {31'd0, dev_status};
             16'h00FC: return cycle;
             16'h00F8: return uop_count[31:0];
             16'h00D0: return a20_bit21_writes;
@@ -447,6 +458,18 @@ module tb_protected_mode #(
                 xdma_done <= 1'b1;
                 $display("XDMA write @%08x be=%x data=%08x cycle=%0d (armed %0d)",
                          xdma_addr, xdma_be_arg[3:0], xdma_data, cycle, xdma_arm_cycle);
+            end
+        end
+        dev_snoop  <= 1'b0;
+        dev_status <= dev_written;
+        if (dev_busy) begin
+            dev_wait <= dev_wait - 16'd1;
+            if (dev_wait == 16'd0) begin
+                for (int i = 0; i < 4; i++)
+                    mem[(dev_addr + i) & (MEM_SIZE-1)] <= dev_data[i*8 +: 8];
+                dev_busy    <= 1'b0;
+                dev_snoop   <= 1'b1;
+                dev_written <= 1'b1;
             end
         end
         if (count_rd_en && reset_n && valid && ready && !rd_busy && cpu_ce && !write && !io &&
@@ -638,6 +661,15 @@ module tb_protected_mode #(
                             if (be[2]) mem[dma_poke_addr+2] <= dout[23:16];
                             if (be[3]) mem[dma_poke_addr+3] <= dout[31:24];
                         end
+                    end else if (port == 16'h00CC) begin
+                        dev_addr    <= dma_poke_addr;
+                        dev_data    <= dout;
+                        dev_wait    <= dev_delay;
+                        dev_busy    <= 1'b1;
+                        dev_written <= 1'b0;
+                        dev_status  <= 1'b0;
+                    end else if (port == 16'h00D8) begin
+                        dev_delay <= dout[15:0];
                     end else if (port == 16'h00D0) begin
                         if ($test$plusargs("trace_io"))
                             $display("SIGNAL: INTR pulse delay=%0d width=%0d",
