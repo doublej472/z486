@@ -440,7 +440,12 @@ begin
 end
 endfunction
 
-wire [3:0] lookup_hit_vec = {
+reg  [SET_BITS-1:0] rd_set_r;
+reg  [SET_BITS-1:0] rd_snoop_set_r;
+reg                 rd_snoop_v_r;
+wire rd_snoop_kill = (rd_snoop_v_r && (rd_snoop_set_r == rd_set_r)) ||
+                     (snoop_valid_r && (snoop_set_r == rd_set_r));
+wire [3:0] lookup_hit_vec = rd_snoop_kill ? 4'h0 : {
     rd_valid3_r && (rd_tag3_r == req_tag_r),
     rd_valid2_r && (rd_tag2_r == req_tag_r),
     rd_valid1_r && (rd_tag1_r == req_tag_r),
@@ -464,7 +469,7 @@ reg  [3:0]          fill_probe_way_mask_r;
 wire [3:0]          fill_probe_mask_eff =
     (vipt_resolve_phys_addr[SET_MSB:SET_LSB] == fill_probe_set_r)
     ? fill_probe_way_mask_r : 4'h0;
-wire [3:0] vipt_hit_vec = ~fill_probe_mask_eff & {
+wire [3:0] vipt_hit_vec = (rd_snoop_kill ? 4'h0 : ~fill_probe_mask_eff) & {
     rd_valid3_r && (rd_tag3_r == vipt_resolve_tag),
     rd_valid2_r && (rd_tag2_r == vipt_resolve_tag),
     rd_valid1_r && (rd_tag1_r == vipt_resolve_tag),
@@ -750,6 +755,29 @@ wire [31:0]               data_write_value = w_data_write ? w_data_r    : fill_w
 
 always_ff @(posedge clk) begin
     if (reset) begin
+        rd_snoop_v_r   <= 1'b0;
+        rd_snoop_set_r <= {SET_BITS{1'b0}};
+    end else if (idle_preread || vipt_probe_fire || lookup_reread) begin
+        rd_snoop_v_r   <= snoop_valid_r;
+        rd_snoop_set_r <= snoop_set_r;
+    end
+end
+
+// synthesis translate_off
+reg rd_held_snooped_r;
+always_ff @(posedge clk) begin
+    if (reset || idle_preread || vipt_probe_fire || lookup_reread)
+        rd_held_snooped_r <= 1'b0;
+    else if (snoop_valid_r && (snoop_set_r == rd_set_r))
+        rd_held_snooped_r <= 1'b1;
+    if (!reset && rd_held_snooped_r &&
+        (vipt_resolve_valid || ((state == S_LOOKUP) && req_valid_r && !req_uncacheable_r)))
+        $fatal(1, "L1D resolve from tags held past a snoop of their set");
+end
+// synthesis translate_on
+
+always_ff @(posedge clk) begin
+    if (reset) begin
         fill_probe_way_mask_r <= 4'h0;
         fill_probe_set_r      <= {SET_BITS{1'b0}};
         probe_in_fill_r       <= 1'b0;
@@ -842,6 +870,7 @@ always_ff @(posedge clk) begin
         if ((|way3_o_we) && (data_write_bank_addr == preread_odd_addr))  rd_data3_o_r <= 32'hFFFF_FFFF;
         // synthesis translate_on
         rd_plru_r <= plru_set[preread_set];
+        rd_set_r  <= preread_set;
     end
 
 `ifdef Z486_XILINX

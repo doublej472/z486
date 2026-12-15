@@ -134,9 +134,21 @@ module tb_protected_mode #(
     // A device that announces its data: OUT 0xCC (data) starts it, and OUT
     // 0xD8 (clocks) later it writes the dword at dma_poke_addr (OUT 0xC4) with
     // a snoop.  Bit 0 of IN 0xC0 sets one clock after the write.
-    reg  [31:0] dev_addr = 32'd0, dev_data = 32'd0;
+    // OUT 0xD4 (data) arms it instead: the next memory read of DEV_RD (in the
+    // uncached A0000 window) starts it.  With bit 16 of the delay set it first
+    // writes the data at dma_poke_addr + 0x400 (another D-cache set), and the
+    // write at dma_poke_addr follows on the CPU edge after that snoop.  The
+    // read of DEV_RD returns bit 0 set when the write at dma_poke_addr is no
+    // later than the answer (its snoop then reaches the CPU on the response's
+    // edge or before).
+    localparam logic [31:0] DEV_RD = 32'h000A_0F00;
+    reg  [31:0] dev_addr = 32'd0, dev_data = 32'd0, dev_snoop_addr = 32'd0;
     reg  [15:0] dev_delay = 16'd0, dev_wait = 16'd0;
     reg         dev_busy = 1'b0, dev_snoop = 1'b0, dev_written = 1'b0, dev_status = 1'b0;
+    reg         dev_armed = 1'b0, dev_pre = 1'b0, dev_pre_en = 1'b0;
+    // The device writes on this clock (its countdown is out and the previous
+    // snoop is taken).
+    wire        dev_write_now = dev_busy && (dev_wait == 16'd0) && !(dev_snoop_h && !cpu_ce);
     wire        dev_snoop_h;
     cpu_pulse_hold hold_snoop (.clk(clk), .reset_n(reset_n), .bus_ce(cpu_ce),
         .pulse_i(dev_snoop), .pulse_o(dev_snoop_h), .stall());
@@ -212,7 +224,7 @@ module tb_protected_mode #(
         .inta              (inta),
         .x87_ferr          (),
         .x87_ignne         (1'b0),
-        .snoop_addr        (dev_addr),
+        .snoop_addr        (dev_snoop_addr),
         .snoop_valid       (dev_snoop_h),
         .a20_enable        (tb_a20),
         .fast_off_req      (1'b0),
@@ -352,6 +364,14 @@ module tb_protected_mode #(
         endcase
     endfunction
 
+    function automatic logic [31:0] mem_rd_word(input logic [31:0] byte_addr);
+        logic [31:0] ba;
+        if ({byte_addr[31:2], 2'b00} == DEV_RD)
+            return {31'd0, dev_written || (dev_write_now && !dev_pre)};
+        ba = byte_addr & (MEM_SIZE - 1);
+        return {mem[ba+3], mem[ba+2], mem[ba+1], mem[ba+0]};
+    endfunction
+
     function automatic logic [127:0] mem_line(input logic [31:0] byte_addr);
         logic [127:0] lv;
         logic [31:0]  lb;
@@ -370,11 +390,7 @@ module tb_protected_mode #(
     assign zw_fire = zero_wait_en && reset_n && valid && ready && cpu_ce && !write &&
                      !inta && !rd_busy && !resp_backpressure;
     assign zw_line = zw_fire && line_fill_on && line_read && !io;
-    assign zw_data = io ? io_read_data({addr[15:2], 2'b00})
-                        : {mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 3],
-                           mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 2],
-                           mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 1],
-                           mem[({addr, 2'b00} & (MEM_SIZE - 1)) + 0]};
+    assign zw_data = io ? io_read_data({addr[15:2], 2'b00}) : mem_rd_word({addr, 2'b00});
     wire rd_fast = (mem_latency <= 1) || zero_wait_en;
 
     // External bus master (a DMA write with no snoop): +xdma_trig=<hex> arms
@@ -499,13 +515,18 @@ module tb_protected_mode #(
         end
         dev_snoop  <= 1'b0;
         dev_status <= dev_written;
-        if (dev_busy) begin
+        if (dev_busy && (dev_wait != 16'd0))
             dev_wait <= dev_wait - 16'd1;
-            if (dev_wait == 16'd0) begin
-                for (int i = 0; i < 4; i++)
-                    mem[(dev_addr + i) & (MEM_SIZE-1)] <= dev_data[i*8 +: 8];
+        if (dev_write_now) begin
+            logic [31:0] wa;
+            wa = dev_pre ? dev_addr + 32'h400 : dev_addr;
+            for (int i = 0; i < 4; i++)
+                mem[(wa + i) & (MEM_SIZE-1)] <= dev_data[i*8 +: 8];
+            dev_snoop_addr <= wa;
+            dev_snoop      <= 1'b1;
+            dev_pre        <= 1'b0;
+            if (!dev_pre) begin
                 dev_busy    <= 1'b0;
-                dev_snoop   <= 1'b1;
                 dev_written <= 1'b1;
             end
         end
@@ -554,6 +575,8 @@ module tb_protected_mode #(
             rd_wait_count <= mem_beat_gap;
             if (rd_io_pending) begin
                 din <= io_read_data(rd_byte_addr[15:0]);
+            end else if (!rd_line && (rd_index == 8'd0)) begin
+                din <= mem_rd_word(rd_byte_addr);
             end else begin
                 din <= {mem[ba+3], mem[ba+2], mem[ba+1], mem[ba+0]};
             end
@@ -606,16 +629,19 @@ module tb_protected_mode #(
                 if (zw_fire) begin
                     // Beat 0 went out in the accept cycle (zw_data).
                 end else if (!io && rd_fast) begin
-                    logic [31:0] ba;
-                    ba = {addr, 2'b00};
-                    if (ba >= MEM_SIZE) ba = ba & (MEM_SIZE - 1);
                     resp_valid <= 1'b1;
-                    din        <= {mem[ba+3], mem[ba+2], mem[ba+1], mem[ba+0]};
+                    din        <= mem_rd_word({addr, 2'b00});
                 end else if (io && rd_fast) begin
                     resp_valid <= 1'b1;
                     din        <= io_read_data({addr[15:2], 2'b00});
                 end
                 rd_remaining <= (rd_fast && bl > 8'd1) ? (bl - 8'd1) : (zw_fire ? 8'd0 : bl);
+                if (dev_armed && !io && ({addr, 2'b00} == DEV_RD)) begin
+                    dev_armed <= 1'b0;
+                    dev_pre   <= dev_pre_en;
+                    dev_wait  <= dev_delay;
+                    dev_busy  <= 1'b1;
+                end
                 ready_q        <= (rd_fast && bl <= 8'd1);
             end else begin
                 ready_q <= (!io && wr_latency > 0) ? 1'b0 : 1'b1;
@@ -705,8 +731,15 @@ module tb_protected_mode #(
                         dev_busy    <= 1'b1;
                         dev_written <= 1'b0;
                         dev_status  <= 1'b0;
+                    end else if (port == 16'h00D4) begin
+                        dev_addr    <= dma_poke_addr;
+                        dev_data    <= dout;
+                        dev_armed   <= 1'b1;
+                        dev_written <= 1'b0;
+                        dev_status  <= 1'b0;
                     end else if (port == 16'h00D8) begin
-                        dev_delay <= dout[15:0];
+                        dev_delay  <= dout[15:0];
+                        dev_pre_en <= dout[16];
                     end else if (port == 16'h00D0) begin
                         if ($test$plusargs("trace_io"))
                             $display("SIGNAL: INTR pulse delay=%0d width=%0d",
