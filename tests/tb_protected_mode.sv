@@ -76,7 +76,11 @@ module tb_protected_mode #(
     wire [31:0] dout;
     wire        valid, write, io;
     reg  [31:0] din;
-    reg         ready;
+    reg         ready_q;
+    // A bank-switch write (OUT 0xBC) is held off the bus until the L1 flush it
+    // starts is done, as a platform that remaps memory holds its OUT.
+    wire        bank_hold;
+    wire        ready = ready_q && !bank_hold;
     reg         resp_valid;
     // Whole-line fill (LINE_FILL): the CPU asserts line_read for a 4-DWORD L1
     // read, and the bench answers with the aligned line on line_din.
@@ -139,6 +143,17 @@ module tb_protected_mode #(
     // The A20 input, driven by I/O writes (0xF0 = mask, 0xF4 = unmask; the
     // same writes also load the signal-delay and vector registers below).
     reg  tb_a20 = 1'b1;
+    // A banked window: OUT 0xBC selects which of two 256-byte banks appears at
+    // BANK_BASE (bit 0).  The write starts a platform L1 flush (cache_flush
+    // held until cache_flush_done) and completes only after it.
+    localparam int BANK_BASE = 32'h0001_8000;
+    localparam int BANK_LEN  = 256;
+    reg  [7:0] bank_shadow [0:BANK_LEN-1];
+    reg        bank_sel = 1'b0, bank_flush = 1'b0, bank_ok = 1'b0, bank_done_seen = 1'b0;
+    wire       bank_flush_done;
+    wire       bank_req = valid && write && io && ({addr[15:2], 2'b00} == 16'h00BC);
+    assign     bank_hold = bank_req && !bank_ok;
+    initial for (int i = 0; i < BANK_LEN; i++) bank_shadow[i] = 8'h00;
 
     wire [31:0] hw_dbg_data;
     wire        hw_issue_v, hw_event_v, hw_exc_v;
@@ -178,7 +193,7 @@ module tb_protected_mode #(
         .device_mmio_base  (32'd0),
         .win0_unmapped(win0_unmapped),
         .ram_cache_top(PC98_MAP ? MEM_SIZE : 32'hffff_ffff),
-        .cache_flush(1'b0), .cache_flush_busy(), .cache_flush_done(),
+        .cache_flush(bank_flush), .cache_flush_busy(), .cache_flush_done(bank_flush_done),
         .addr              (addr),
         .be                (be),
         .burstcount        (burstcount),
@@ -437,7 +452,29 @@ module tb_protected_mode #(
     endfunction
 
     always @(posedge clk) begin
-        ready      <= !rd_busy;
+        ready_q      <= !rd_busy;
+        if (!reset_n) begin
+            bank_flush     <= 1'b0;
+            bank_ok        <= 1'b0;
+            bank_done_seen <= 1'b0;
+        end else if (bank_req && !bank_ok && !bank_flush) begin
+            if (dout[0] != bank_sel)
+                for (int i = 0; i < BANK_LEN; i++) begin
+                    mem[BANK_BASE + i] <= bank_shadow[i];
+                    bank_shadow[i]     <= mem[BANK_BASE + i];
+                end
+            bank_sel       <= dout[0];
+            bank_flush     <= 1'b1;
+            bank_done_seen <= 1'b0;
+        end else if (bank_flush) begin
+            if (bank_flush_done) bank_done_seen <= 1'b1;
+            if (bank_done_seen) begin
+                bank_flush <= 1'b0;
+                bank_ok    <= 1'b1;
+            end
+        end else if (bank_ok && valid && ready && cpu_ce) begin
+            bank_ok <= 1'b0;
+        end
         resp_valid <= 1'b0;
         line_resp_valid <= 1'b0;
 
@@ -526,7 +563,7 @@ module tb_protected_mode #(
 
         if (valid && ready && !rd_busy && cpu_ce) begin
             if (inta) begin
-                ready             <= 1'b0;
+                ready_q             <= 1'b0;
                 inta_resp_pending <= 1'b1;
                 if (!inta_first) begin
                     inta_first     <= 1'b1;
@@ -548,7 +585,7 @@ module tb_protected_mode #(
             end else if (line_fill_on && line_read && !write && !io) begin
                 // One 16-byte beat; the narrow beats are not started, so the
                 // CPU must complete the fill from line_din alone.
-                ready <= 1'b0;
+                ready_q <= 1'b0;
                 if (zw_line) begin
                     // The line went out in the accept cycle.
                 end else if (rd_fast) begin
@@ -579,9 +616,9 @@ module tb_protected_mode #(
                     din        <= io_read_data({addr[15:2], 2'b00});
                 end
                 rd_remaining <= (rd_fast && bl > 8'd1) ? (bl - 8'd1) : (zw_fire ? 8'd0 : bl);
-                ready        <= (rd_fast && bl <= 8'd1);
+                ready_q        <= (rd_fast && bl <= 8'd1);
             end else begin
-                ready <= (!io && wr_latency > 0) ? 1'b0 : 1'b1;
+                ready_q <= (!io && wr_latency > 0) ? 1'b0 : 1'b1;
                 if (!io && wr_latency > 0)
                     rd_wait_count <= wr_latency;
                 if (io) begin

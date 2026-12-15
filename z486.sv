@@ -428,6 +428,9 @@ module z486
     reg           ss_wr_valid_r, ss_wr_is_vga_r, ss_wr_c12_r;
     // The memory map's live inputs, a cycle late: a change voids the cached stack-page verdict
     reg           map_a20_q_r, map_win0_q_r;
+    // The platform's flush (it remaps memory), a cycle late, and the first
+    // cycle after reset (when the map_*_q_r compares are not yet valid)
+    reg           map_flush_q_r, map_q_valid_r;
     reg [19:0]    ss_wr_off_hi_r, ss_wr_pfn_r;
 
     // BCD AAM 8-step restoring divider registers
@@ -3366,6 +3369,13 @@ module z486
     wire [26:0] ex_meip_blk_d  = ex_mem_lin_r[31:5] - ex_cs_meip_blk_r;
     wire        smc_meip_guard = ex_store_page_valid_w && (ex_meip_blk_d[26:1] == 26'd0);
     wire        smc_active_now = smc_pending_r || smc_hit_all;
+    // A memory-map change (A20, window 0, or the platform's flush that a remap
+    // starts) refetches after the instruction in flight, as a store into code
+    // does: an OUT completes before the next instruction, which fetches a jump
+    // target when it executes (Intel486 DX Data Book, I/O ordering).
+    wire        map_chg_now    = map_q_valid_r &&
+                                 ((map_a20_q_r != a20_enable) || (map_win0_q_r != win0_unmapped) ||
+                                  (cache_flush && !map_flush_q_r));
     assign tlb_flush_all       = tlb_fa_r || pm_tlb_flush;
     assign tlb_invlpg_valid    = tlb_ip_r;
     assign tlb_invlpg_lin      = tlb_ip_lin_r;
@@ -4699,6 +4709,8 @@ module z486
             ss_wr_is_vga_r     <= 1'b0;
             map_a20_q_r        <= 1'b1;
             map_win0_q_r       <= 1'b0;
+            map_flush_q_r      <= 1'b0;
+            map_q_valid_r      <= 1'b0;
             ss_wr_c12_r        <= 1'b0;
             ss_wr_off_hi_r     <= 20'd0;
             ss_wr_pfn_r        <= 20'd0;
@@ -4859,13 +4871,15 @@ module z486
 
             if (nmi && !nmi_prev) nmi_latched <= 1'b1;
             nmi_prev <= nmi;
-            if (smc_hit_all || smc_alias_wr) smc_pending_r <= 1'b1;
+            if (smc_hit_all || smc_alias_wr || map_chg_now) smc_pending_r <= 1'b1;
             if (mmu_auth_cr2_we) CR2 <= mmu_auth_cr2_val;
             dr7_any_en_r   <= (DR7[7:0] != 8'd0);
             cs_limit_max_r   <= segs[ZSEG_CS].flags[6] && (segs[ZSEG_CS].limit_raw == 20'hFFFFF);
             cs_limit_ge64k_r <= segs[ZSEG_CS].flags[6] || (&segs[ZSEG_CS].limit_raw[15:0]);
-            map_a20_q_r  <= a20_enable;
-            map_win0_q_r <= win0_unmapped;
+            map_a20_q_r   <= a20_enable;
+            map_win0_q_r  <= win0_unmapped;
+            map_flush_q_r <= cache_flush;
+            map_q_valid_r <= 1'b1;
             if (tlb_flush_all || tlb_invlpg_valid || (ex_state == EX_PM_WAIT) || ex_seg_or_sys_op_r ||
                 (map_a20_q_r != a20_enable) || (map_win0_q_r != win0_unmapped) ||
                 (ex_uop.op == OP_SEG_LOAD_RM) || (ex_uop.op == OP_FLAGS_CTL) || (ex_uop.op == OP_SYS_OP)) begin
@@ -5454,7 +5468,7 @@ module z486
                             ex_flush_v_r   <= 1'b1;
                             ex_flush_eip_r <= pm_eip_now;
                             ex_flush_wd_r  <= smc_active_now;
-                            smc_pending_r  <= smc_alias_wr;
+                            smc_pending_r  <= smc_alias_wr || map_chg_now;
                             dbg_first_done <= 1'b1;
                             debug_ip       <= pm_eip_now;
                             if (pm_wait_mode_r == 2'd1 || pm_faulted) dpi_insn_valid <= 1'b1;
@@ -5859,7 +5873,7 @@ module z486
                                                 ex_uop.op == OP_JMP_NEAR_ABS || ex_uop.op == OP_LOOP);
                         ex_flush_rsb_sp_r   <= ex_rsb_sp;
                         ex_flush_rsb_cnt_r  <= ex_rsb_cnt;
-                        smc_pending_r       <= smc_alias_wr;
+                        smc_pending_r       <= smc_alias_wr || map_chg_now;
                         m_valid_r           <= 1'b0;
                         m_first_cyc_r       <= 1'b0;
                         load_ag_to_m        = 1'b0;

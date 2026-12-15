@@ -389,7 +389,7 @@ test-pc98-map: obj_dir_pc98/Vtb_protected_mode
 	SIM_PLUSARGS="+zero_wait +no_line_fill" $(PC98_MAP_RUN)
 
 # Programs that need bench memory above 1 MiB (requires_bigmem).
-BIGMEM_TESTS := hz_spec_a20_rm hz_out_a20_load
+BIGMEM_TESTS := hz_spec_a20_rm hz_out_a20_load hz_out_a20_jmp
 test-bigmem: obj_dir_bigmem/Vtb_protected_mode
 	Z486_BIGMEM=1 Z486_TESTBENCH=$(CURDIR)/obj_dir_bigmem/Vtb_protected_mode ./test_protected_mode.py --strict $(BIGMEM_TESTS)
 
