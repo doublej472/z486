@@ -3724,7 +3724,8 @@ module z486
                                eflags_arch;
     wire        jcc_palt     = (ex_state == EX_PM_WAIT && pm_wb_prot_we) ? pm_wb_palt  : prot_alt;
     wire        jcc_palt2    = (ex_state == EX_PM_WAIT && pm_wb_prot_we) ? pm_wb_palt2 : prot_alt2;
-    wire        jcc_irq_ev   = (!single_step && ((intr && jcc_efl[EFL_BIT_IF]) || (nmi_pend_now && !nmi_blocked))) ||
+    wire        jcc_irq_ev   = (!single_step && ((intr && jcc_efl[EFL_BIT_IF]) || (nmi_pend_now && !nmi_blocked) ||
+                                                 (trap_armed && !inhibit_tf))) ||
                                dbg_data_trap_hit;
     wire        ret_jcc_taken = eval_ucond_fn(ex_uop.ucond, jcc_efl, pe, pe && jcc_efl[EFL_BIT_VM], cpl,
                                               ex_mar, segs[ZSEG_SS].flags[7], jcc_ecx_zero, jcc_t0,
@@ -3944,7 +3945,8 @@ module z486
     // Allow 1-cycle/iter REP STOS/MOVS/LODS streaming (UCOND_REP_CONT, pure-FF jcc_ecx_zero) and
     // zero-bubble REP entry/exit (UCOND_ECX_NZ / UCOND_ECX_Z) while keeping ALU -> ZF decoupled!
     wire       jcc_rep_cont_ok = (ex_uop.ucond == UCOND_REP_CONT) && !jcc_ecx_zero &&
-                                 !((!single_step && ((intr && EFLAGS[EFL_BIT_IF]) || (nmi_pend_now && !nmi_blocked))) || dbg_data_trap_hit);
+                                 !((!single_step && ((intr && EFLAGS[EFL_BIT_IF]) || (nmi_pend_now && !nmi_blocked) ||
+                                                     (trap_armed && !inhibit_tf))) || dbg_data_trap_hit);
     wire       jcc_ecx_fast_ok = ((ex_uop.ucond == UCOND_ECX_NZ) && !jcc_ecx_zero) ||
                                  ((ex_uop.ucond == UCOND_ECX_Z)  &&  jcc_ecx_zero);
     wire       ms_can_stream   = ((ex_uop.flow_op != FLOW_JCC) || jcc_rep_cont_ok || jcc_ecx_fast_ok) && !cur_modifies_seg &&
