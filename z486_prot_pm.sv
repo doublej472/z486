@@ -350,6 +350,7 @@ module z486_prot_pm (
     logic [7:0]  flt_vec, first_flt_vec;
     logic        flt_herr;
     logic        flt_newstk;     // #SS on an interrupt's new inner stack
+    logic        flt_newstk_seen; // this delivery already turned into that #SS
     logic [15:0] flt_err;
     logic [1:0]  flt_depth;      // 0=normal, 1=delivering 1st fault, 2=delivering #DF
 
@@ -899,6 +900,7 @@ module z486_prot_pm (
             first_flt_vec    <= 8'd0;
             flt_herr         <= 1'b0;
             flt_newstk       <= 1'b0;
+            flt_newstk_seen  <= 1'b0;
             flt_err          <= 16'd0;
             flt_depth        <= 2'd0;
             tsw_committed_r  <= 1'b0;
@@ -954,6 +956,7 @@ module z486_prot_pm (
                         end
                         first_flt_vec <= exc_vec;
                         flt_depth     <= 2'd1;
+                        flt_newstk_seen <= 1'b0;
                         v_vec         <= exc_vec;
                         v_kind        <= 2'd1;
                         v_herr        <= exc_has_err;
@@ -1450,6 +1453,7 @@ module z486_prot_pm (
                     ferr      = flt_err;
                     flt_pend  <= 1'b0;
                     flt_newstk <= 1'b0;
+                    flt_newstk_seen <= flt_newstk || ((flt_depth != 2'd0) && flt_newstk_seen);
 
                     if (flt_depth == 2'd0) begin
                         faulted_out      <= 1'b1;
@@ -1476,7 +1480,8 @@ module z486_prot_pm (
                         p_pf = (first_flt_vec == 8'd14);
                         c_c  = is_contrib_vec(fvec);
                         c_pf = (fvec == 8'd14);
-                        if (((p_c && c_c) || (p_pf && (c_c || c_pf))) && !flt_newstk) begin
+                        if (((p_c && c_c) || (p_pf && (c_c || c_pf))) &&
+                            (!flt_newstk || flt_newstk_seen)) begin
                             flt_depth   <= 2'd2;
                             v_vec       <= 8'd8;
                             v_kind      <= 2'd1;
